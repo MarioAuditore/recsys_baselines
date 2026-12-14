@@ -305,11 +305,29 @@ python -m src.tune -cn ml1m.tuning.sasrec_grid
 
 Grid presets use categorical choices for every search parameter. Random and MostPopular have no tuning presets.
 
+### Run trials in parallel
+
+Set `tuning.parallel_mode=true` to share a study across processes on the same Linux or macOS machine. Launch each worker in a separate terminal or job with the same preset, dataset, study name, and output directory. With two CUDA GPUs, give each worker a GPU using `CUDA_VISIBLE_DEVICES`.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
+  tuning.parallel_mode=true tuning.trials=10 \
+  tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
+
+CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
+  tuning.parallel_mode=true tuning.trials=10 \
+  tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
+```
+
+The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. Parallel TPE workers use independent sampling and account for trials that are still running. In parallel grid searches, Optuna can evaluate a combination more than once. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization) · [GridSampler behavior](https://optuna.readthedocs.io/en/v4.9.0/reference/samplers/generated/optuna.samplers.GridSampler.html)
+
+The shared journal and combined exports live in `<output.dir>/tuning/parallel/<study_name>/`. The output directory selects storage for parallel workers. The `tuning.storage` setting applies to serial runs. Continue the study by repeating the worker commands with the same settings. After all workers finish, open `best.yaml`, `study.json`, or `trials.csv` in that directory.
+
 ### Resume a study and use the winner
 
-Run the same command with the same study name, storage, and settings to continue a study. `tuning.trials` is the number of trials available to that invocation. Storage defaults to `sqlite:///outputs/optuna.db`. Use a distinct study name and output directory for a new experiment, or `tuning.storage=null` for an in-memory study.
+Run the same command with the same study name, storage, and settings to continue a study. `tuning.trials` is the number of trials available to that invocation. Serial storage defaults to `sqlite:///outputs/optuna.db`. Use a distinct study name and output directory for a new experiment, or `tuning.storage=null` for an in-memory serial study.
 
-Each study writes checkpoints by trial, `trials.csv`, `study.json`, and `best.yaml` under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` directly.
+Serial studies write checkpoints by trial, `trials.csv`, `study.json`, and `best.yaml` under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` directly.
 
 ```bash
 python -m src.train \

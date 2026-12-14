@@ -1,5 +1,6 @@
 # @package tuning
 sampler: tpe
+parallel_mode: false
 enqueue_default: true
 trials: 20
 timeout: null

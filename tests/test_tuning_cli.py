@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import subprocess
@@ -133,6 +134,59 @@ def test_optuna_resume_and_export(make_config, tmp_path):
 
     with pytest.raises(ValueError, match="another experiment"):
         tune(mismatch)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Parallel mode uses POSIX file locking")
+def test_parallel_tpe_cli_shares_trials_and_exports(prepared, tmp_path):
+    dataset, _ = prepared
+    arguments = [
+        "-cn",
+        "ml1m.tuning.sasrec",
+        "runtime=cpu_smoke",
+        f"dataset.path={dataset.path}",
+        f"output.dir={tmp_path}",
+        "model.embedding_dim=32",
+        "training.batch_size=128",
+        "training.epochs=1",
+        "training.max_batches=1",
+        "tuning.parallel_mode=true",
+        "tuning.study_name=shared",
+    ]
+    command = [sys.executable, "-m", "src.tune", *arguments, "tuning.trials=2"]
+    workers = [
+        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(2)
+    ]
+    try:
+        for worker in workers:
+            stdout, stderr = worker.communicate(timeout=90)
+            assert worker.returncode == 0, stdout + stderr
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.communicate()
+
+    output = tmp_path / "tuning/parallel/shared"
+    assert (output / "study.journal").is_file()
+    summary = json.loads((output / "study.json").read_text())
+    assert [trial["number"] for trial in summary["trials"]] == [0, 1, 2, 3]
+    assert all(trial["state"] == "COMPLETE" for trial in summary["trials"])
+    starting = summary["trials"][0]["params"]
+    assert starting["model.embedding_dim"] == 32
+    assert starting["training.batch_size"] == 128
+    assert all(trial["params"] != starting for trial in summary["trials"][1:])
+
+    _cli("tune", *arguments, "tuning.trials=1")
+    summary = json.loads((output / "study.json").read_text())
+    assert len(summary["trials"]) == 5
+    best = OmegaConf.load(output / "best.yaml")
+    for key, value in summary["best_params"].items():
+        assert OmegaConf.select(best, key) == value
+    with (output / "trials.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["number"] for row in rows] == ["0", "1", "2", "3", "4"]
+    assert all((output / row["config_path"]).is_file() for row in rows)
 
 
 def test_tpe_skips_starting_config_outside_search_space(make_config):

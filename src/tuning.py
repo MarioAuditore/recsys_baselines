@@ -2,6 +2,7 @@
 
 import csv
 import warnings
+from contextlib import contextmanager
 from copy import deepcopy
 from math import isclose
 from pathlib import Path
@@ -9,10 +10,26 @@ from tempfile import mkdtemp
 
 import optuna
 from omegaconf import OmegaConf
+from optuna.storages import JournalStorage
+from optuna.storages.journal import JournalFileBackend
 
 from src.artifacts import atomic_path, fingerprint, write_json
 from src.data import PreparedDataset
 from src.training import run_training
+
+
+@contextmanager
+def _study_lock(output, parallel):
+    """Serialize shared initialization and exports without locking training."""
+    if not parallel:
+        yield
+        return
+
+    from fcntl import LOCK_EX, flock
+
+    with (output / ".study.lock").open("a") as stream:
+        flock(stream, LOCK_EX)
+        yield
 
 
 def _write_trial_index(path, trials, records, parameters):
@@ -66,6 +83,75 @@ def _in_search_space(value, spec):
     return isclose(offset, round(offset), rel_tol=0, abs_tol=1e-8)
 
 
+def _configure_tpe_start(study, search, starting_params, config, parallel):
+    previous_trials = len(study.get_trials(deepcopy=False))
+    if previous_trials:
+        if not parallel:
+            # Restarting with the original seed repeats TPE's startup samples.
+            seed = (config["seed"] + previous_trials) % (2**32)
+            study.sampler = optuna.samplers.TPESampler(seed=seed)
+        return
+    if not config["tuning"].get("enqueue_default", True):
+        return
+    outside_space = [
+        key for key, value in starting_params.items() if not _in_search_space(value, search[key])
+    ]
+    if outside_space:
+        warnings.warn(
+            "Skipping the starting trial. Config values outside the search space: "
+            + ", ".join(outside_space),
+            stacklevel=3,
+        )
+    else:
+        study.enqueue_trial(starting_params, skip_if_exists=True)
+
+
+def _export_study(study, output, config, identity, search, parallel):
+    trials = study.get_trials(deepcopy=False)
+    records = [
+        {
+            "number": trial.number,
+            "state": trial.state.name,
+            "value": trial.value,
+            "params": trial.params,
+            "failure": trial.user_attrs.get("failure"),
+        }
+        for trial in trials
+    ]
+    _write_trial_index(output / "trials.csv", trials, records, search)
+
+    completed = [trial for trial in trials if trial.state == optuna.trial.TrialState.COMPLETE]
+    best_config, best_value, best_params = None, None, {}
+    if completed:
+        # Select from the same snapshot used for the trial index.
+        best_trial = max(completed, key=lambda trial: trial.value)
+        best = deepcopy(best_trial.user_attrs["config"])
+        best["run_name"] = config["run_name"] + "_tuned"
+        best["output"]["dir"] = "outputs/" + best["run_name"]
+        best["output"]["path"] = f"results/{best['dataset']['name']}/{best['run_name']}_test.json"
+        best["checkpoint"] = None
+        path = output / "best.yaml"
+        with atomic_path(path, overwrite=True) as temporary:
+            OmegaConf.save(OmegaConf.create(best), temporary)
+        best_config = str(path.resolve())
+        best_value, best_params = best_trial.value, best_trial.params
+    elif not parallel:
+        raise ValueError("Study has no completed trials")
+
+    summary = {
+        "study": study.study_name,
+        "identity": identity,
+        "best_value": best_value,
+        "best_params": best_params,
+        "best_config": best_config,
+        "trials": records,
+    }
+    write_json(output / "study.json", summary, overwrite=True)
+    if not completed and all(trial.state.is_finished() for trial in trials):
+        raise ValueError("Study has no completed trials")
+    return summary
+
+
 def tune(config):
     if (
         config["fit_split"] != "train"
@@ -74,6 +160,7 @@ def tune(config):
     ):
         raise ValueError("Tuning requires train-only fit and independent validation")
     options = config.get("tuning", {})
+    parallel = options.get("parallel_mode", False)
     space = options.get("space")
     if not space:
         raise ValueError(
@@ -109,7 +196,9 @@ def tune(config):
             {key: spec["choices"] for key, spec in search.items()}, seed=config["seed"]
         )
     elif options["sampler"] == "tpe":
-        sampler = optuna.samplers.TPESampler(seed=config["seed"])
+        sampler = optuna.samplers.TPESampler(
+            seed=None if parallel else config["seed"], constant_liar=parallel
+        )
     else:
         raise ValueError("sampler must be grid or tpe")
     dataset = PreparedDataset(config["dataset"]["path"])
@@ -131,46 +220,35 @@ def tune(config):
         options["study_name"]
         or f"{config['model']['name']}_{config['dataset']['name']}_{identity[:16]}"
     )
+    output = Path(config["output"]["dir"]) / "tuning"
+    output = output / "parallel" / name if parallel else output / name
     storage = options["storage"]
-    if storage and storage.startswith("sqlite:///"):
+    if parallel:
+        output.mkdir(parents=True, exist_ok=True)
+        storage = JournalStorage(JournalFileBackend(str(output / "study.journal")))
+    elif storage and storage.startswith("sqlite:///"):
         Path(storage.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     pruner = (
         optuna.pruners.MedianPruner(n_warmup_steps=options["warmup_epochs"])
         if options["pruning"]
         else optuna.pruners.NopPruner()
     )
-    study = optuna.create_study(
-        study_name=name,
-        storage=storage,
-        direction="maximize",
-        sampler=sampler,
-        pruner=pruner,
-        load_if_exists=True,
-    )
-    if study.user_attrs.get("identity", identity) != identity:
-        raise ValueError("Existing study belongs to another experiment/protocol")
-    study.set_user_attr("identity", identity)
-    if isinstance(sampler, optuna.samplers.TPESampler):
-        previous_trials = len(study.get_trials(deepcopy=False))
-        if previous_trials:
-            # Restarting with the original seed repeats TPE's startup samples.
-            seed = (config["seed"] + previous_trials) % (2**32)
-            study.sampler = optuna.samplers.TPESampler(seed=seed)
-        elif options.get("enqueue_default", True):
-            outside_space = [
-                key
-                for key, value in starting_params.items()
-                if not _in_search_space(value, search[key])
-            ]
-            if outside_space:
-                warnings.warn(
-                    "Skipping the starting trial. Config values outside the search space: "
-                    + ", ".join(outside_space),
-                    stacklevel=2,
-                )
-            else:
-                study.enqueue_trial(starting_params, skip_if_exists=True)
-    output = Path(config["output"]["dir"]) / "tuning" / name
+    with _study_lock(output, parallel):
+        study = optuna.create_study(
+            study_name=name,
+            storage=storage,
+            direction="maximize",
+            sampler=sampler,
+            pruner=pruner,
+            load_if_exists=True,
+        )
+        stored_identity = study.user_attrs.get("identity")
+        if stored_identity is None:
+            study.set_user_attr("identity", identity)
+        elif stored_identity != identity:
+            raise ValueError("Existing study belongs to another experiment/protocol")
+        if isinstance(sampler, optuna.samplers.TPESampler):
+            _configure_tpe_start(study, search, starting_params, config, parallel)
     if storage is None:
         # Each in-memory study starts again at trial 0, so reserve its own directory.
         try:
@@ -218,33 +296,5 @@ def tune(config):
             timeout=options["timeout"],
             catch=(RuntimeError, FloatingPointError),
         )
-    trials = study.get_trials(deepcopy=False)
-    records = [
-        {
-            "number": trial.number,
-            "state": trial.state.name,
-            "value": trial.value,
-            "params": trial.params,
-            "failure": trial.user_attrs.get("failure"),
-        }
-        for trial in trials
-    ]
-    _write_trial_index(output / "trials.csv", trials, records, search)
-    if not any(trial.state == optuna.trial.TrialState.COMPLETE for trial in trials):
-        raise ValueError("Study has no completed trials")
-    best = deepcopy(study.best_trial.user_attrs["config"])
-    best["run_name"] = config["run_name"] + "_tuned"
-    best["output"]["dir"] = "outputs/" + best["run_name"]
-    best["output"]["path"] = f"results/{best['dataset']['name']}/{best['run_name']}_test.json"
-    best["checkpoint"] = None
-    OmegaConf.save(OmegaConf.create(best), output / "best.yaml")
-    summary = {
-        "study": name,
-        "identity": identity,
-        "best_value": study.best_value,
-        "best_params": study.best_params,
-        "best_config": str((output / "best.yaml").resolve()),
-        "trials": records,
-    }
-    write_json(output / "study.json", summary, overwrite=True)
-    return summary
+    with _study_lock(output, parallel):
+        return _export_study(study, output, config, identity, search, parallel)
