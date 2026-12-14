@@ -9,7 +9,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from recsys.data.sources import normalize, raw_events
+from src.config import compose
+from src.data import PreparedDataset, prepare
+from src.data.batches import graph_batches, sequence_batches
+from src.data.sources import normalize, raw_events, source_url
 
 
 def test_split_mapping_repeats_and_threshold(prepared):
@@ -119,7 +122,71 @@ def test_adapters_and_thresholds(tmp_path):
     assert counts["accepted"] == 3
 
 
+@pytest.mark.parametrize(
+    ("name", "category"),
+    [
+        ("amazon_beauty", "Beauty_and_Personal_Care"),
+        ("amazon_clothing", "Clothing_Shoes_and_Jewelry"),
+        ("amazon_sports", "Sports_and_Outdoors"),
+    ],
+)
+def test_amazon_5core_ratings(name, category, tmp_path):
+    config = compose(config_name=f"{name}.dataset")
+    dataset = config["dataset"]
+    assert source_url(dataset).endswith(f"/benchmark/5core/rating_only/{category}.csv.gz")
+    sample = tmp_path / f"{category}.csv.gz"
+    with gzip.open(sample, "wt") as stream:
+        stream.write(
+            "user_id,parent_asin,rating,timestamp\nu1,i1,4.0,1588615855070\nu2,i2,3.0,1588615855071\n"
+        )
+    dataset["input_path"] = str(sample)
+    output = tmp_path / "normalized.csv"
+    counts = normalize(dataset, output, config["preparation"])
+    assert counts["raw"] == 2 and counts["rating_removed"] == 1
+    with output.open() as stream:
+        assert list(csv.DictReader(stream)) == [
+            {"timestamp": "1588615855070", "item_key": "i1", "user_key": "u1", "event_order": "0"}
+        ]
+
+
 def test_same_timestamp_never_crosses_splits(prepared):
     dataset, _ = prepared
     sets = [set(dataset.split(s).timestamp) for s in ["train", "val", "test"]]
     assert not (sets[0] & sets[1] or sets[1] & sets[2] or sets[0] & sets[2])
+
+
+def test_leave_one_out_keeps_source_order_and_tracks_validation_targets(tmp_path):
+    raw = tmp_path / "events.csv"
+    raw.write_text(
+        "timestamp,item_id,user_id,rating\n"
+        "20,a,u1,5\n10,b,u1,5\n20,b,u1,5\n20,a,u1,5\n"
+        "9,c,u2,5\n10,b,u2,5\n11,c,u2,5\n12,unseen,u2,5\n"
+        "1,a,short,5\n2,b,short,5\n"
+    )
+    config = compose(["preparation.split_strategy=leave_one_out"], config_name="csv.dataset")
+    config["dataset"].update(input_path=str(raw), path=str(tmp_path / "loo"))
+    options = config["preparation"]
+    with pytest.raises(ValueError, match="preparation.boundaries=null"):
+        prepare(config["dataset"], options | {"boundaries": [10, 20]})
+    manifest = prepare(config["dataset"], options)
+    assert manifest["split_strategy"] == "leave_one_out" and manifest["boundaries"] is None
+    assert manifest["counts"]["insufficient_history_events"] == 2
+    assert manifest["splits"]["test"]["unknown_items"] == 1
+    dataset = PreparedDataset(config["dataset"]["path"])
+    assert dataset.split("train").to_numpy().tolist() == [
+        [10, 1, 0],
+        [20, 0, 0],
+        [9, 2, 1],
+        [10, 1, 1],
+    ]
+    assert dataset.split("val").to_numpy().tolist() == [[20, 1, 0], [11, 2, 1]]
+    assert dataset.split("test").to_numpy().tolist() == [[20, 0, 0]]
+
+    history = dataset.history("train_val", max_seq_length=3)
+    assert history.validation_mask.tolist() == [False, False, True, False, False, True]
+    batches = sequence_batches(history, 2, "cpu", target_mask=history.validation_mask)
+    _, targets = next(batches)
+    assert sorted(targets.tolist()) == [[dataset.n_items, 1], [dataset.n_items, 2]]
+    batches = graph_batches(history, 2, "cpu", {"count": 1}, target_mask=history.validation_mask)
+    users, positives, _ = next(batches)
+    assert sorted(zip(users.tolist(), positives.tolist(), strict=True)) == [(0, 1), (1, 2)]

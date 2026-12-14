@@ -4,7 +4,7 @@
 
 Reference: [AIRI-Institute/Scalable-SASRec](https://github.com/AIRI-Institute/Scalable-SASRec), commit `b1bd9e07e73bc612e16d4f5e8448cb5d1465bd01` (retrieved 2026-11-09).
 
-The attention backbone and projection-bucket SCE in `src/recsys/models/sasrec.py` and `src/recsys/losses/sce.py` are adaptations of `model.py`. The original MIT license is retained in `third_party/Scalable-SASRec-LICENSE`.
+The attention backbone and projection-bucket SCE in `src/models/sasrec.py` and `src/losses/sce.py` are adaptations of `model.py`. The original MIT license is retained in `third_party/Scalable-SASRec-LICENSE`.
 
 Changes: valid positions are removed before SCE selection; only effective catalog embeddings participate; zero-valued losses are retained when a position was selected; bucket sizes are bounded by the available positions/classes; padding is outside the catalog; right padding and explicit key masks prevent empty attention rows; data preparation/evaluation are independent implementations. These are not claims of reproducing the paper's exact experimental results.
 
@@ -17,7 +17,7 @@ Reference: [RecZoo / UltraGCN](https://github.com/reczoo/RecZoo/tree/88fae23ff0b
 Copyright (C) 2020-2023. The UltraGCN Authors. All rights reserved.
 Licensed under Apache License 2.0; see `third_party/Apache-2.0.txt`.
 
-The objective and constraint weighting in `src/recsys/models/graph.py` and `neighbors.py` follow the reference implementation. Changes: compute item-item neighbors in sparse blocks instead of a dense quadratic constraint matrix; guard zero degrees; use stable softplus; deterministic neighbor ties; default negative sampling excludes observed pairs; no upstream utility/evaluation code is copied. The positive terms and item constraint are summed, negative samples averaged, matching the reference reduction.
+The objective and constraint weighting in `src/models/graph.py` and `neighbors.py` follow the reference implementation. Changes: compute item-item neighbors in sparse blocks instead of a dense quadratic constraint matrix; guard zero degrees; use stable softplus; deterministic neighbor ties; default negative sampling excludes observed pairs; no upstream utility/evaluation code is copied. The positive terms and item constraint are summed, negative samples averaged, matching the reference reduction.
 
 Please cite Kelong Mao, Jieming Zhu, Xi Xiao, Biao Lu, Zhaowei Wang, Xiuqiang He, “UltraGCN: Ultra Simplification of Graph Convolutional Networks for Recommendation”, CIKM 2021.
 

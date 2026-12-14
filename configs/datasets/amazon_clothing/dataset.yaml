@@ -4,9 +4,9 @@ defaults:
 - _self_
 dataset:
   name: amazon_clothing
-  source: amazon
-  path: data/global_temporal_split/${dataset.name}
-  input_path: data/raw/${dataset.name}/Clothing_Shoes_and_Jewelry.jsonl.gz
+  source: amazon_5core
+  path: data/global_temporal_split/${dataset.name}_5core
+  input_path: data/raw/${dataset.name}/5core/${dataset.category}.csv.gz
   url: null
   time_origin: unix_utc
   category: Clothing_Shoes_and_Jewelry

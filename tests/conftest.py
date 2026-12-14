@@ -4,8 +4,8 @@ from copy import deepcopy
 import pytest
 import torch
 
-from recsys.config import compose
-from recsys.data import PreparedDataset, prepare
+from src.config import compose
+from src.data import PreparedDataset, prepare
 
 
 @pytest.fixture(scope="session", autouse=True)

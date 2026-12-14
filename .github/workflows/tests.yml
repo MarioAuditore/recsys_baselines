@@ -19,9 +19,9 @@ jobs:
           python -m pip install --no-deps dist/*.whl
           cd "$RUNNER_TEMP"
           python - <<'PY'
-          from recsys.config import compose
-          from recsys.data import PreparedDataset
-          from recsys.training import run_training
+          from src.config import compose
+          from src.data import PreparedDataset
+          from src.training import run_training
 
           config = compose(config_name="amazon_beauty.sasrec")
           assert config["model"]["name"] == "sasrec"
@@ -32,4 +32,5 @@ jobs:
           assert search["tuning"]["space"]["model"]["dropout"]["high"] == 0.4
           assert compose()["dataset"]["name"] == "ml1m"
           PY
-          python -m recsys.tune -cn ml1m.tuning.sasrec_grid --cfg job --resolve > /dev/null
+          python -m src.train -cn ml1m.sasrec --cfg job --resolve > /dev/null
+          python -m src.tune -cn ml1m.tuning.sasrec_grid --cfg job --resolve > /dev/null

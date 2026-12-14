@@ -16,6 +16,7 @@ output:
   path: results/${dataset.name}/${run_name}_${split}.json
   overwrite: false
 preparation:
+  split_strategy: global_temporal
   min_rating: 4
   listen_threshold: 50
   listen_operator: gt

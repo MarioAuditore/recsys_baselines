@@ -7,10 +7,11 @@ import numpy as np
 import pytest
 import torch
 
-from recsys.artifacts import read_json, write_json
-from recsys.reporting import aggregate, confidence_interval, report
-from recsys.training import evaluate_checkpoint, run_training
-from recsys.training.checkpoints import load_checkpoint, save_checkpoint
+from src.artifacts import read_json, write_json
+from src.data import prepare
+from src.reporting import aggregate, confidence_interval, report
+from src.training import evaluate_checkpoint, run_training
+from src.training.checkpoints import load_checkpoint, save_checkpoint
 
 
 def test_training_progress_shows_loss_and_validation_ndcg(make_config, capsys):
@@ -61,7 +62,7 @@ def test_resume_restores_best_after_interrupted_publication(make_config, monkeyp
         objective = next(objectives)
         return {"metrics": {evaluation["selection_metric"]: objective}}, objective
 
-    monkeypatch.setattr("recsys.training.runner._validate_epoch", validate)
+    monkeypatch.setattr("src.training.runner._validate_epoch", validate)
     first = run_training(config)
     best = Path(first["best_checkpoint"])
     best.unlink()
@@ -74,8 +75,12 @@ def test_resume_restores_best_after_interrupted_publication(make_config, monkeyp
     assert load_checkpoint(resumed["last_checkpoint"])["epoch"] == 2
 
 
-def test_train_evaluate_finetune_and_refit(make_config):
+@pytest.mark.parametrize("strategy", ["global_temporal", "leave_one_out"])
+def test_train_evaluate_finetune_and_refit(make_config, strategy, tmp_path):
     cfg = make_config()
+    if strategy == "leave_one_out":
+        cfg["dataset"]["path"] = str(tmp_path / "loo")
+        prepare(cfg["dataset"], cfg["preparation"] | {"split_strategy": strategy})
     result = run_training(cfg)
     cfg["checkpoint"] = result["best_checkpoint"]
     evaluated = evaluate_checkpoint(cfg)
@@ -90,6 +95,7 @@ def test_train_evaluate_finetune_and_refit(make_config):
     assert checkpoint["epoch"] == 1 and checkpoint["stage"] == "finetune"
     assert checkpoint["parent_checkpoint"] == cfg["checkpoint"]
     refit = make_config(suffix="refit")
+    refit["dataset"] = cfg["dataset"]
     refit["fit_split"] = "train_val"
     run_training(refit)
     refit["training"]["validate"] = True
@@ -118,7 +124,7 @@ def test_baseline_evaluation_records_actual_cpu_device(make_config, monkeypatch)
     save_checkpoint(config["checkpoint"], checkpoint)
     config["runtime"]["device"] = "mps"
     monkeypatch.setattr(
-        "recsys.training.checkpoint_evaluation.configure_device", lambda runtime: runtime["device"]
+        "src.training.checkpoint_evaluation.configure_device", lambda runtime: runtime["device"]
     )
 
     result = evaluate_checkpoint(config)

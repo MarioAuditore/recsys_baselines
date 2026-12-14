@@ -4,9 +4,9 @@ defaults:
 - _self_
 dataset:
   name: amazon_beauty
-  source: amazon
-  path: data/global_temporal_split/${dataset.name}
-  input_path: data/raw/${dataset.name}/Beauty_and_Personal_Care.jsonl.gz
+  source: amazon_5core
+  path: data/global_temporal_split/${dataset.name}_5core
+  input_path: data/raw/${dataset.name}/5core/${dataset.category}.csv.gz
   url: null
   time_origin: unix_utc
   category: Beauty_and_Personal_Care

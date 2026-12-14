@@ -5,10 +5,10 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from recsys.losses import scalable_cross_entropy
-from recsys.models import _MODEL_CLASSES, build_model
-from recsys.models.neighbors import item_neighbors
-from recsys.training import evaluate_checkpoint, run_training
+from src.losses import scalable_cross_entropy
+from src.models import _MODEL_CLASSES, build_model
+from src.models.neighbors import item_neighbors
+from src.training import evaluate_checkpoint, run_training
 
 
 @pytest.mark.parametrize("name", ["sasrec", "sasrec_sce", "lightgcn", "ultragcn"])

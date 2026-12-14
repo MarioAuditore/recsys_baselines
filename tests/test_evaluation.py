@@ -3,9 +3,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from recsys.evaluation import build_queries, compute_metrics, exact_topk, popularity_buckets
-from recsys.models import build_model
-from recsys.training import evaluate_checkpoint, run_training
+from src.evaluation import build_queries, compute_metrics, exact_topk, popularity_buckets
+from src.models import build_model
+from src.training import evaluate_checkpoint, run_training
 
 
 def test_hand_computed_metrics():

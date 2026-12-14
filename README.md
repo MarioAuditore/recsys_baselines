@@ -1,283 +1,367 @@
 # Recommender System Baselines
 
-`recsys_baselines` provides a shared pipeline for next-item recommendation experiments. It prepares chronological data splits, fits models on the same interaction histories, ranks the active item catalog, and summarizes results across seeds. The experiment presets provide starting hyperparameters for each dataset and model.
+Run next-item recommendation experiments with a shared data split, training history, and evaluation protocol. The CLI covers dataset preparation, model training, Optuna tuning, and reports across runs and seeds.
 
-| Model | Training preset suffix | Method |
-| --- | --- | --- |
-| SASRec | `sasrec` or `sasrec_sce` | Causal self-attention with full-catalog cross-entropy (CE) or Scalable Cross-Entropy (SCE) |
-| LightGCN | `lightgcn` | Graph propagation with Bayesian Personalized Ranking (BPR) |
-| UltraGCN | `ultragcn` | Graph-based recommendation with user–item and item–item constraints |
-| Random | `random` | Seeded random item scores |
-| MostPopular | `mostpopular` | Item scores based on interaction counts |
-| ItemKNN | `itemknn` | Item–item nearest neighbors |
-| PureSVD | `puresvd` | Truncated SVD of the user–item matrix |
+[Install](#install) · [Quickstart](#quickstart) · [Prepare data](#prepare-data) · [Train](#train) · [Evaluate and report](#evaluate-and-report) · [Tune with Optuna](#tune-with-optuna) · [Resume, fine-tune, or refit](#resume-fine-tune-or-refit) · [Development](#development)
 
-## Installation
+## Install
 
-Use Python 3.11 or newer. Run the examples from the repository root. For an installation using the committed lockfile, use `uv`.
+Use **Python 3.11 or newer** and run the examples from the repository root. Install with `uv` to use the committed lockfile.
 
 ```bash
-uv sync --locked --extra dev
+uv sync --locked
 source .venv/bin/activate
 ```
 
-Alternatively, create a virtual environment and install the project with pip.
+For pip, create and activate a virtual environment first.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e .
 ```
 
-The `dev` extra installs pytest and Ruff. For the experiment CLI alone, omit `--extra dev` from the uv command or use `python -m pip install -e .`.
+For the development tools, use `uv sync --locked --extra dev` or `python -m pip install -e '.[dev]'`.
 
-| Runtime | Use |
-| --- | --- |
-| `runtime=cpu` | Default runtime for training and evaluation |
-| `runtime=cpu_smoke` | Short CPU runs with two epochs, up to three batches per epoch, batch size 8, and a maximum history of 16 interactions |
-| `runtime=mps` | Apple Silicon GPU. SASRec CE/SCE, LightGCN, and UltraGCN were smoke-tested on an M1 Pro with PyTorch 2.15. LightGCN needs sparse matrix multiplication and backward support on MPS. |
-| `runtime=cuda` | NVIDIA GPU with a compatible PyTorch build and driver. Set `training.amp=true` to enable CUDA mixed precision. |
+## Quickstart
 
-Random, MostPopular, ItemKNN, and PureSVD fit and score on CPU. Their evaluation records identify the effective device. Reports are also generated on CPU.
+Run the whole pipeline on a deterministic sample of 512 MovieLens 1M users. The CPU smoke preset runs two short epochs. This example uses separate paths for the sample, checkpoints, and report.
 
-## Quickstart on MovieLens 1M
-
-This run fits SASRec on a deterministic sample of 512 users, evaluates its best checkpoint on validation and test, and generates a report. The short run is suitable for checking installation and the pipeline.
+### 1. Download and prepare
 
 ```bash
-python -m recsys.download -cn ml1m.dataset
+python -m src.download -cn ml1m.dataset
+python -m src.prepare -cn ml1m.dataset \
+  preparation.sample_users=512 \
+  dataset.path=data/global_temporal_split/ml1m_quickstart
+```
 
-python -m recsys.prepare -cn ml1m.dataset \
-  dataset.path=data/global_temporal_split/ml1m_quickstart \
-  preparation.sample_users=512
+If the MovieLens ZIP is already on disk, skip the download and pass `dataset.input_path=/absolute/path/to/ml-1m.zip` to `prepare`. The default archive location is `data/raw/ml1m/ml-1m.zip`.
 
-python -m recsys.train -cn ml1m.sasrec runtime=cpu_smoke \
+### 2. Train SASRec
+
+```bash
+python -m src.train -cn ml1m.sasrec runtime=cpu_smoke \
   dataset.path=data/global_temporal_split/ml1m_quickstart \
   run_name=ml1m_sasrec_quickstart_seed42
+```
 
-python -m recsys.evaluate \
+The best checkpoint is `outputs/ml1m_sasrec_quickstart_seed42/best.pt`.
+
+### 3. Evaluate and open the report
+
+```bash
+python -m src.evaluate \
   checkpoint=outputs/ml1m_sasrec_quickstart_seed42/best.pt \
   split=val output.path=results/ml1m_quickstart/sasrec_val_seed42.json
 
-python -m recsys.evaluate \
+python -m src.evaluate \
   checkpoint=outputs/ml1m_sasrec_quickstart_seed42/best.pt \
   split=test output.path=results/ml1m_quickstart/sasrec_test_seed42.json
 
-python -m recsys.report \
+python -m src.report \
   reporting.input_dir=results/ml1m_quickstart \
   reporting.output_dir=reports/ml1m_quickstart
 ```
 
-The report starts at `reports/ml1m_quickstart/metrics.md`. If you already have `ml-1m.zip`, start at `prepare` and set `dataset.input_path=/absolute/path/to/ml-1m.zip` on that command. The default archive path is `data/raw/ml1m/ml-1m.zip`.
+Open `reports/ml1m_quickstart/metrics.md`. For a full run, [prepare the full dataset](#prepare-data) and [choose a regular runtime](#choose-a-runtime).
 
-## Datasets and preparation
+## Prepare data
+
+### Download and prepare a preset
+
+Both commands accept `-cn <dataset>.dataset`. The MovieLens preset prepares the full dataset by default.
+
+```bash
+python -m src.download -cn ml1m.dataset
+python -m src.prepare -cn ml1m.dataset
+```
 
 | Dataset prefix | Source |
 | --- | --- |
 | `ml1m` | MovieLens 1M |
-| `amazon_beauty` | Amazon Reviews 2023 Beauty and Personal Care |
-| `amazon_clothing` | Amazon Reviews 2023 Clothing, Shoes and Jewelry |
-| `amazon_sports` | Amazon Reviews 2023 Sports and Outdoors |
+| `amazon_beauty` | Amazon Reviews 2023 Beauty and Personal Care, 5-core |
+| `amazon_clothing` | Amazon Reviews 2023 Clothing, Shoes and Jewelry, 5-core |
+| `amazon_sports` | Amazon Reviews 2023 Sports and Outdoors, 5-core |
 | `yambda50m_listens` | Yambda 50M listens |
 | `yambda50m_likes` | Yambda 50M likes |
 
-Select `<dataset>.dataset` for `download` and `prepare`. `download` retrieves an upstream source file and records its checksum. `prepare` reads the local source, applies signal and activity filters, and writes `train.csv`, `val.csv`, `test.csv`, `metadata.json`, and user and item mappings under `dataset.path`. For full MovieLens 1M, use the default path and omit user sampling. If the full split already exists, proceed directly to training. Use a new `dataset.path` to try a different preparation recipe.
+The downloader records the raw file's checksum. Preparation writes `train.csv`, `val.csv`, `test.csv`, ID mappings, and `metadata.json` under `dataset.path`. Reuse an existing prepared split by passing its path to training. Give a new preparation recipe its own `dataset.path`.
+
+The Amazon presets download the publisher's unsplit 5-core ratings to `data/raw/<dataset>/5core/` and prepare them under `data/global_temporal_split/<dataset>_5core/`. The publisher applies 5-core filtering before the project filters ratings and splits the events. The resulting training split can contain users or items with fewer than five events. [Amazon Reviews 2023 5-core files](https://amazon-reviews-2023.github.io/data_processing/5core.html#before-data-splitting)
+
+### Change the preparation budget or filters
+
+The default RAM budget for DuckDB's buffer manager is **2 GB**. DuckDB can spill temporary data to disk, and total process memory can exceed the buffer budget. Use `preparation.memory_limit` to adjust it. [DuckDB memory limit](https://duckdb.org/docs/stable/configuration/pragmas#memory-limit)
 
 ```bash
-python -m recsys.prepare -cn ml1m.dataset
+python -m src.prepare -cn amazon_beauty.dataset preparation.memory_limit=8GB
 ```
 
-By default, rated datasets keep ratings of at least 4 and Yambda listens keep events with more than 50% played. Adjust `preparation.min_rating` or `preparation.listen_threshold`, or set a threshold to `null` to disable it. Use `preparation.listen_operator=ge` for an inclusive listen threshold. Existing prepared splits can be reused by training and evaluation.
+| Setting | Default | Example override |
+| --- | --- | --- |
+| `preparation.min_rating` | Keep ratings of 4 and above | `preparation.min_rating=null` keeps all ratings |
+| `preparation.listen_threshold` | Keep Yambda listens with more than 50% played | `preparation.listen_operator=ge` includes the threshold itself |
+| `preparation.sample_users` | Use all eligible users | `preparation.sample_users=512` takes a deterministic sample for a smoke run |
 
-For a custom CSV, use the [generic dataset preset](configs/datasets/dataset.yaml). The CSV requires `timestamp,item_id,user_id` and can include `rating`. Set `dataset.timestamp_scale=1000` for seconds or `1` for milliseconds.
+Set `preparation.listen_threshold=null` to keep all listens. The full preparation options are in [the base config](configs/base.yaml).
+
+### Choose the split
+
+| Strategy | Behavior |
+| --- | --- |
+| `global_temporal` (default) | Split by two shared timestamp cutoffs, using 80/10/10 event quantiles after filtering. Equal timestamps stay together. |
+| `leave_one_out` | For each user, hold out the last event for test and the second-last for validation. Earlier events go to training. Users need at least three eligible events, and ties follow source order. |
+
+Both strategies build user and item mappings from training. Held-out events with unknown users or items are excluded and counted in `metadata.json`. Prepared timestamps are in milliseconds, IDs are zero-based, and repeated events are preserved.
+
+A separate `dataset.path` lets you keep a **different global split ratio** alongside the default.
 
 ```bash
-python -m recsys.prepare -cn datasets.dataset dataset.name=my_dataset \
+python -m src.prepare -cn ml1m.dataset \
+  'preparation.ratios=[0.7,0.15,0.15]' \
+  dataset.path=data/global_temporal_split/ml1m_70_15_15
+```
+
+To use fixed cutoffs, pass two millisecond timestamps, such as `'preparation.boundaries=[975700915000,977938855000]'`. The cutoffs take precedence over the ratios.
+
+### Leave-one-out
+
+```bash
+python -m src.prepare -cn ml1m.dataset \
+  preparation.split_strategy=leave_one_out \
+  dataset.path=data/leave_one_out/ml1m
+
+python -m src.train -cn ml1m.sasrec \
+  dataset.path=data/leave_one_out/ml1m \
+  run_name=sasrec_ml1m_loo_seed42
+```
+
+Evaluate `outputs/sasrec_ml1m_loo_seed42/best.pt` as usual. Both holdouts use training history by default. To include validation events in test history, [fine-tune or refit](#resume-fine-tune-or-refit) after choosing the hyperparameters.
+
+### Download another Amazon category
+
+Reuse an Amazon preset. Set the exact, case-sensitive category and a distinct local dataset name. Keep the same overrides for training or tuning.
+
+```bash
+python -m src.download -cn amazon_beauty.dataset \
+  dataset.category=Books dataset.name=amazon_books
+python -m src.prepare -cn amazon_beauty.dataset \
+  dataset.category=Books dataset.name=amazon_books
+```
+
+The example prepares `data/global_temporal_split/amazon_books_5core/`. See the [publisher's 5-core category names](https://amazon-reviews-2023.github.io/data_processing/5core.html#statistics).
+
+### Prepare your own CSV
+
+Use the [generic dataset preset](configs/datasets/dataset.yaml) with `timestamp,item_id,user_id` and an optional `rating` column. Set `dataset.timestamp_scale=1000` for seconds or `1` for milliseconds.
+
+```bash
+python -m src.prepare -cn datasets.dataset dataset.name=my_dataset \
   dataset.input_path=/absolute/path/to/events.csv \
   dataset.timestamp_scale=1000 preparation.min_rating=null
 
-python -m recsys.train -cn datasets.dataset dataset.name=my_dataset model=sasrec
+python -m src.train -cn datasets.dataset dataset.name=my_dataset model=sasrec
 ```
 
-The default **global temporal split** uses 80/10/10 event quantiles after filtering and keeps equal timestamps in the same split. Set `preparation.boundaries` to two explicit timestamps in milliseconds to fix the cutoffs. The mappings come from the training split. Validation and test events with unknown users or items are excluded and counted in metadata. The prepared CSVs preserve repeated events and store integer millisecond timestamps and zero-based IDs.
-
-## Training and checkpoint selection
-
-Select a dataset and model with `-cn <dataset>.<model>`. For example, `ml1m.lightgcn` loads `configs/datasets/ml1m/lightgcn.yaml`, and `amazon_beauty.sasrec` loads `configs/datasets/amazon_beauty/sasrec.yaml`. With no preset, the CLI loads [the default Hydra config](configs/config.yaml).
+## Train
 
 ```bash
-python -m recsys.train -cn ml1m.sasrec
-
-python -m recsys.train -cn ml1m.sasrec_sce runtime=cpu \
-  seed=42 run_name=sasrec_sce_ml1m_seed42
-
-python -m recsys.train -cn ml1m.lightgcn runtime=cpu seed=42
+python -m src.train -cn ml1m.sasrec
 ```
 
-`--cfg job --resolve` prints the fully resolved config before launching a run. Add `--package training` to print only the active training settings.
+This command uses the full prepared MovieLens 1M split. Use `-cn <dataset>.<model>` to change presets. Add `dataset.path=...` if you prepared a separate split. With no `-cn`, Hydra uses the [default config](configs/config.yaml).
+
+| Preset suffix | Model |
+| --- | --- |
+| `sasrec`, `sasrec_sce` | SASRec with full-catalog cross-entropy (CE) or Scalable Cross-Entropy (SCE) |
+| `lightgcn` | LightGCN with Bayesian Personalized Ranking (BPR) |
+| `ultragcn` | UltraGCN with user–item and item–item constraints |
+| `random`, `mostpopular` | Random scores or popularity by interaction count |
+| `itemknn`, `puresvd` | Item–item nearest neighbors or truncated SVD |
+
+### Choose a runtime
+
+| Runtime | Use |
+| --- | --- |
+| `cpu` | Default for training and evaluation |
+| `cpu_smoke` | Two epochs, up to three batches per epoch, batch size 8, and a 16-event history limit |
+| `cuda` | NVIDIA GPU with a compatible PyTorch build and driver. Use `training.amp=true` for mixed precision. |
+| `mps` | Apple Silicon GPU. LightGCN requires sparse matrix multiplication and backward support. |
+
+SASRec CE/SCE, LightGCN, and UltraGCN were smoke-tested on an M1 Pro with PyTorch 2.15. Random, MostPopular, ItemKNN, and PureSVD fit and score on CPU. Evaluation JSON records the effective device. Report generation runs on CPU.
+
+### Set or inspect hyperparameters
+
+Edit `model` and `training` in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. The search presets under [`tuning/`](configs/datasets/ml1m/tuning/) define which values Optuna can try. To change one run, pass `key=value` overrides.
 
 ```bash
-python -m recsys.train -cn ml1m.sasrec runtime=mps --cfg job --resolve
-```
-
-### Where to edit hyperparameters
-
-The dataset folders are grouped under [`configs/datasets/`](configs/datasets/). Here are the MovieLens 1M source, training, and SASRec search presets.
-
-```text
-configs/datasets/ml1m/
-  dataset.yaml             # Source and prepared dataset paths
-  sasrec.yaml              # Fixed model and training settings
-  sasrec_sce.yaml          # Fixed settings for the SCE variant
-  tuning/
-    sasrec.yaml            # TPE search space
-    sasrec_grid.yaml       # Finite grid search space
-```
-
-Edit `model` and `training` in the [fixed SASRec preset](configs/datasets/ml1m/sasrec.yaml) to save the values you want for future runs. For an individual run, pass `key=value` overrides to the CLI. A CUDA training run can set the batch size to 1024 or higher, subject to available memory. `runtime=cpu_smoke` sets a smaller batch size for local checks.
-
-```bash
-python -m recsys.train -cn ml1m.sasrec runtime=cuda \
+python -m src.train -cn ml1m.sasrec runtime=cuda \
   training.batch_size=1024 run_name=sasrec_ml1m_cuda_bs1024_seed42
 ```
 
-### Training budget and outputs
+Full CE scores the whole active catalog at each supervised position, so memory use depends on the batch size, history length, and catalog size. Use `--cfg job --resolve` to print the resolved configuration. Add `--package training` to show only the training settings.
 
-The training runner builds an effective history from the last `max_seq_length` fit interactions per user and keeps users with at least `min_history` interactions. All models use this history to define the active catalog. For a full training run, use a regular runtime and leave `training.max_batches=null` so each epoch can use all batches. The base config allows up to 100 epochs. Analytic baselines fit once.
+```bash
+python -m src.train -cn ml1m.sasrec runtime=cuda \
+  training.batch_size=1024 --cfg job --resolve --package training
+```
 
-With the default `fit_split=train` and `training.validate=null`, training evaluates validation after each epoch. It selects the checkpoint with the highest `evaluation.selection_metric`, which defaults to `ndcg@20`. The default patience is 10 epochs without improvement. The validation journal records the loss, optimizer step count, metrics, and query counts for each epoch.
+### Find the checkpoints
 
-| File in `output.dir` | Contents |
+All models use the same effective history, built from each user's most recent `max_seq_length` fit events. Users need at least `min_history` events. That history defines the active item catalog.
+
+The [base config](configs/base.yaml) allows up to **100 epochs** and defaults to **50 epochs of patience**. By default, neural runs fit on training data and validate each epoch to select the best checkpoint by **NDCG@10**. Use a regular runtime and `training.max_batches=null` for full epochs. Analytic baselines fit once. [Evaluation defaults](configs/evaluation/default.yaml)
+
+| File in `outputs/<run_name>/` | Contents |
 | --- | --- |
-| `config.yaml` | Resolved configuration |
-| `best.pt` | Checkpoint selected by validation, or the latest epoch when validation is disabled |
-| `last.pt` | Latest checkpoint, including state for resuming neural training |
-| `validation.jsonl` | Per-epoch journal |
+| `best.pt` | Best validation checkpoint, or latest checkpoint when validation is off |
+| `last.pt` | Latest checkpoint with state for resuming neural training |
+| `config.yaml` | Resolved run settings |
+| `validation.jsonl` | Per-epoch loss, optimizer steps, metrics, and query counts |
 | `summary.json` | Selected epoch, validation score, and checkpoint paths |
 
-The default run directory is `outputs/<run_name>`. The default name includes the model, dataset, and seed. Use a distinct `run_name` or `output.dir` for changed settings. Existing checkpoints are protected unless `output.overwrite=true` is set. Load checkpoints only from sources you trust.
+The default run name includes model, dataset, and seed. Use a distinct `run_name` or `output.dir` to start a new run with changed settings. Set `output.overwrite=true` only when you intend to replace existing checkpoints. Load checkpoints from sources you trust.
 
-### Resume, fine-tune, or refit
+## Evaluate and report
 
-Resume a neural run from its latest checkpoint. `training.epochs` is the new total epoch budget. Resume uses the original directory, data, training settings, and runtime.
-
-```bash
-python -m recsys.resume checkpoint=outputs/sasrec_ml1m_seed42/last.pt \
-  training.epochs=150
-```
-
-Fine-tuning starts a new neural run from saved weights with a new optimizer. By default it uses train and validation events for history and trains on validation targets. The model configuration and item/user mappings must match the checkpoint.
+### Score validation and test
 
 ```bash
-python -m recsys.finetune checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
-  run_name=sasrec_ml1m_finetune_seed42 \
-  training.learning_rate=0.0001 training.epochs=10
+python -m src.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt split=val
+python -m src.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt split=test
 ```
 
-To fit a fresh model on the combined train and validation split, use `fit_split=train_val` and a fixed epoch budget. Training-time validation is disabled because those events are now part of the fit data. A later evaluation of that same validation split is marked diagnostic. Keep the test split held out.
+Evaluation reloads the checkpoint's model, dataset, history, and runtime settings. The default split is `test`. Each result goes to `results/<dataset>/<run_name>_<split>.json`. Use `output.path` to keep a separate result when comparing protocols or runtimes.
+
+### Evaluate on a GPU
 
 ```bash
-python -m recsys.train -cn ml1m.sasrec runtime=cpu fit_split=train_val \
-  training.epochs=30 run_name=sasrec_ml1m_refit_seed42
+python -m src.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
+  runtime=cuda split=test \
+  evaluation.user_batch_size=256 evaluation.item_block_size=8192 \
+  output.path=results/ml1m_gpu/sasrec_test_seed42.json
 ```
 
-## Evaluation and metrics
+Use `runtime=mps` on Apple Silicon. Neural models score candidate blocks on the GPU. Exact ranking and metric computation run on CPU. Tune the two evaluation batch sizes independently of the training batch size.
 
-`evaluate` reloads a checkpoint and writes one JSON result per split. It inherits the saved model, dataset, history, and runtime settings. You can override the evaluation runtime with `runtime=cuda`, `runtime=mps`, or `runtime=cpu`. The default split is `test` and the default output path is `results/<dataset>/<run_name>_<split>.json`.
+### Interpret the metrics
 
-```bash
-python -m recsys.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt split=val
-python -m recsys.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt split=test
-```
+The default `next_item` protocol uses the first eligible held-out event per user and ranks the entire active catalog, including items the user has seen. Set `evaluation.protocol=next_new_item` to evaluate unseen targets and mask seen items from the ranking. Check query counts and exclusions in the JSON before comparing runs.
 
-On CUDA or MPS, neural models encode users and score candidates on the GPU. The evaluator transfers scores back to CPU for exact top-K ranking and metric computation. For larger evaluations, adjust `evaluation.user_batch_size` and `evaluation.item_block_size` to balance scoring throughput and memory use. These settings apply independently of the checkpoint’s training batch size.
+Set K values with an override such as `'evaluation.ks=[10,20,50]'`. During training or tuning, include the cutoff in `evaluation.selection_metric`.
 
-```bash
-python -m recsys.evaluate checkpoint=outputs/sasrec_ml1m_cuda_bs1024_seed42/best.pt \
-  runtime=cuda split=test evaluation.user_batch_size=256 evaluation.item_block_size=8192
-```
-
-The default `next_item` protocol selects the first eligible positive event per user in the chosen holdout window and ranks the entire active catalog. Previously seen items remain eligible. History stays fixed to the fit split, so train-only test evaluation skips the intervening validation events. `evaluation.protocol=next_new_item` instead excludes previously seen targets and masks seen items using the full fit history. Check the query counts and exclusions in the JSON before comparing results.
-
-Ranking cutoffs come from `evaluation.ks` in the [default evaluation config](configs/evaluation/default.yaml). To override them on the CLI, use an argument such as `'evaluation.ks=[10,20,50]'`. During training and tuning, include the cutoff used by `evaluation.selection_metric`.
-
-| Metric | Interpretation |
+| Metric | What it measures |
 | --- | --- |
-| Recall@K | Fraction of queries whose single target appears in the top K, equivalent to hit rate |
-| NDCG@K | Average rank-discounted gain, with zero for a miss and `1/log2(rank+1)` for a hit |
+| Recall@K | Fraction of queries with the target in the top K, equivalent to hit rate for a single target |
+| NDCG@K | Rank-discounted gain, with higher scores for targets ranked nearer the top |
 | Coverage@K | Fraction of the active catalog recommended at least once |
-| ARP@K | Average Recommendation Popularity, measured as mean training interaction count of recommended items per query |
+| ARP@K | Average training interaction count of the recommended items |
 
-Popularity breakdowns use head, mid, and tail buckets with approximately equal training interaction mass. Bucket Recall and NDCG group queries by the target item. Bucket coverage, ARP, and exposure share describe the items actually recommended. Undefined metrics appear as `null`.
+Popularity buckets divide items into head, mid, and tail groups with roughly equal training interaction mass. Bucket Recall and NDCG group queries by target popularity. Coverage, ARP, and exposure describe the recommended items. Undefined metrics appear as `null`.
 
-## Reporting
-
-`report` aggregates the evaluation JSON files under `reporting.input_dir`. Point it at the directory for the experiment you want to compare.
+### Build a report
 
 ```bash
-python -m recsys.report reporting.input_dir=results/ml1m \
+python -m src.report reporting.input_dir=results/ml1m \
   reporting.output_dir=reports/ml1m
 ```
 
-The report writes `metrics.md`, `metrics.csv`, `aggregate.json`, and PNG and SVG plots of the popularity breakdowns. It keeps incompatible datasets, histories, evaluation protocols, and splits in separate comparisons. Within a model configuration, compatible runs with different seeds contribute to the mean and, with at least two values, a Student’s t confidence interval. The interval describes variation across seeds and defaults to 95%. Set `reporting.confidence` to change it. Identical evaluations of the same checkpoint and seed count once. Conflicting results for the same seed in a group require selecting one result.
+Open `reports/ml1m/metrics.md` for tables. The same folder contains `metrics.csv`, `aggregate.json`, and PNG and SVG plots. The report groups runs that share a dataset, split, fit history, and evaluation protocol. Within each model configuration, it averages compatible runs across seeds and adds a 95% Student's t confidence interval when at least two seeds contribute. Change it with `reporting.confidence`. Identical results for a checkpoint and seed count once. For conflicting results, include only the result you want to compare.
 
-## Hyperparameter tuning with Optuna
+Use full epochs and multiple seeds for model quality comparisons. SASRec can use one more input position in evaluation than in training when a sequence reaches the configured history limit.
 
-Select a search preset with `-cn <dataset>.tuning.<search>`. Each search preset starts from a fixed training preset and defines the parameters a trial may vary. `tune` fits each trial on the training split and maximizes its best validation score for `evaluation.selection_metric`. Reserve the test split for evaluating configurations selected on validation.
+## Tune with Optuna
 
-Shared sampler and study defaults live in [`configs/optuna/`](configs/optuna/). Search spaces live in each dataset’s `tuning/` folder. Use `tuning.*` for CLI overrides such as `tuning.trials=30`.
+### Start a TPE search
 
-The MovieLens 1M SASRec grid tries four combinations of learning rate and dropout.
-
-```bash
-python -m recsys.tune -cn ml1m.tuning.sasrec_grid
-```
-
-Use the TPE preset for a search over broader ranges.
+Use `-cn <dataset>.tuning.<search>`. Each trial fits on the training split and optimizes its best validation score. Evaluate the selected configuration on test after tuning.
 
 ```bash
-python -m recsys.tune -cn ml1m.tuning.sasrec runtime=cpu \
+python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
   training.epochs=30 tuning.trials=20 \
-  tuning.space.model.dropout.high=0.4 \
   tuning.study_name=ml1m_sasrec_tpe output.dir=outputs/ml1m_sasrec_search
 ```
 
-- **TPE** (Tree-structured Parzen Estimator) uses previous validation scores to propose new hyperparameters after its startup trials. The bundled TPE settings enable median pruning and allow 20 trials per invocation.
-- **Search spaces** live under `tuning.space.model` and `tuning.space.training` in the search presets. A `categorical` field takes `choices`. An `int` or `float` field takes `low` and `high`, with `log: true` for logarithmic sampling. See the [MovieLens 1M SASRec search](configs/datasets/ml1m/tuning/sasrec.yaml) for an example.
-- **Grid search** uses explicit categorical choices for every parameter. Random and MostPopular have no hyperparameter search presets. See the [SASRec grid](configs/datasets/ml1m/tuning/sasrec_grid.yaml).
+TPE uses past trial scores to propose new hyperparameters after its startup trials. The default budget is 20 trials with median pruning. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
 
-New TPE studies evaluate the resolved training preset as their first trial when all its tuned values fit the search space. This trial counts toward `tuning.trials`. If a value falls outside the space, the CLI warns and starts sampling from the configured space. Set `tuning.enqueue_default=false` to skip the starting trial.
+### Change the search space or run a grid
 
-Override the search space when tuning on larger GPUs. Include the preset batch size in the choices to keep it in the starting trial. To hold batch size fixed and use it in the starting trial, set both `training.batch_size` and the single search choice to that value.
+The [dataset tuning presets](configs/datasets/ml1m/tuning/) define categorical `choices` and numeric `low`, `high`, and optional `log: true` settings. Include the preset batch size of 128 alongside larger CUDA batches to keep it eligible for the starting trial.
 
 ```bash
-python -m recsys.tune -cn ml1m.tuning.sasrec runtime=cuda \
-  'tuning.space.training.batch_size.choices=[128,512,1024]'
+python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
+  'tuning.space.training.batch_size.choices=[128,512,1024]' \
+  tuning.study_name=ml1m_sasrec_cuda output.dir=outputs/ml1m_sasrec_cuda_search
 ```
 
-Studies use `sqlite:///outputs/optuna.db` by default. Repeating the same study with the same settings and storage continues it, with `tuning.trials` controlling the budget of the new invocation. Use a distinct `tuning.study_name` and output path for another experiment, or `tuning.storage=null` for a fresh in-memory study.
+To hold a batch size fixed, set `training.batch_size` to that value and use a single search choice with the same value.
 
-Each study writes trial directories, `trials.csv`, `study.json`, and a resolved `best.yaml` under `<output.dir>/tuning/<study_name>`. The CSV lists each trial’s parameters, score, status, and any recorded failure. Copy the winning `model` and `training` values you want from `best.yaml` into your fixed training preset. The CLI also prints the absolute path to `best.yaml`, which can be used directly to train a fresh checkpoint.
+The MovieLens SASRec grid evaluates four combinations of learning rate and dropout.
 
 ```bash
-python -m recsys.train \
+python -m src.tune -cn ml1m.tuning.sasrec_grid
+```
+
+Grid presets use categorical choices for every search parameter. Random and MostPopular have no tuning presets.
+
+### Resume a study and use the winner
+
+Run the same command with the same study name, storage, and settings to continue a study. `tuning.trials` is the number of trials available to that invocation. Storage defaults to `sqlite:///outputs/optuna.db`. Use a distinct study name and output directory for a new experiment, or `tuning.storage=null` for an in-memory study.
+
+Each study writes checkpoints by trial, `trials.csv`, `study.json`, and `best.yaml` under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` directly.
+
+```bash
+python -m src.train \
   --config-path "$PWD/outputs/ml1m_sasrec_search/tuning/ml1m_sasrec_tpe" \
   --config-name best seed=43 run_name=sasrec_ml1m_tuned_seed43 \
   output.dir=outputs/sasrec_ml1m_tuned_seed43
 
-python -m recsys.evaluate \
+python -m src.evaluate \
   checkpoint=outputs/sasrec_ml1m_tuned_seed43/best.pt split=test
 ```
 
-In the resolved `best.yaml`, override fields directly. For example, use `runtime.device=mps` to change the device.
+The exported YAML is already resolved. Override fields such as `runtime.device=cuda` directly when using it.
 
-## Interpreting results
+## Resume, fine-tune, or refit
 
-Compare models on the same split, effective history, ranking protocol, and candidate catalog. The quickstart and batch-capped runs check that the pipeline works. For quality comparisons, run full epochs and report results across independent seeds. Full CE can require substantial memory as batch size, sequence length, and catalog size grow. With finite history length `L`, the current SASRec training batches use at most `L-1` input positions, while evaluation can use all `L`. On histories of length `L`, evaluation can therefore use a positional embedding that received no training updates.
+| Goal | Command | Starting point |
+| --- | --- | --- |
+| Continue training | `src.resume` | `last.pt`, including optimizer state |
+| Adapt trained weights | `src.finetune` | A checkpoint's model weights with a new optimizer |
+| Fit again on more data | `src.train` | Fresh weights with `fit_split=train_val` |
 
-## Development and license
+### Resume an interrupted run
 
-Run the same CPU checks used in CI.
+```bash
+python -m src.resume checkpoint=outputs/sasrec_ml1m_seed42/last.pt \
+  training.epochs=150
+```
+
+`training.epochs` is the **new total epoch budget**. Resume uses the original run directory, data, training settings, and runtime.
+
+### Fine-tune on validation events
+
+```bash
+python -m src.finetune checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
+  run_name=sasrec_ml1m_finetune_seed42 \
+  training.learning_rate=0.0001 training.epochs=10
+```
+
+By default, fine-tuning uses train and validation history and learns from validation targets. The model configuration and item/user mappings must match the checkpoint.
+
+### Refit from scratch on train and validation
+
+```bash
+python -m src.train -cn ml1m.sasrec runtime=cpu fit_split=train_val \
+  training.epochs=30 run_name=sasrec_ml1m_refit_seed42
+```
+
+Use a fixed epoch budget for refits and keep test held out. With `fit_split=train_val`, training-time validation is off by default. Later evaluation on the same validation split is marked diagnostic.
+
+## Development
+
+The `dev` extra installs the tools used for the local and CI checks.
 
 ```bash
 python -m pytest -q
@@ -285,6 +369,4 @@ ruff check src tests
 ruff format --check src tests
 ```
 
-The tests run on CPU with synthetic fixtures. [GitHub Actions](.github/workflows/tests.yml) also builds and checks the installed wheel outside the checkout.
-
-The CLI uses [Hydra configs](configs/) and delegates to the Python APIs in [`src/recsys`](src/recsys/). See the [project license](LICENSE) and [third-party attribution](THIRD_PARTY.md).
+Tests use CPU fixtures. [GitHub Actions](.github/workflows/tests.yml) also builds and checks the installed wheel outside the checkout. The CLI uses [Hydra configs](configs/) and delegates to the Python APIs in [`src`](src/). See the [project license](LICENSE) and [third-party attribution](THIRD_PARTY.md).

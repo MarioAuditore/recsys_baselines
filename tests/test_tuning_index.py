@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from recsys.tuning import tune
+from src.tuning import tune
 
 
 def test_trial_index_links_to_trials_across_output_directories(make_config, tmp_path):
@@ -74,7 +74,7 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
     def fail_training(config, epoch_callback=None):
         raise RuntimeError("test failure before writing artifacts")
 
-    monkeypatch.setattr("recsys.tuning.run_training", fail_training)
+    monkeypatch.setattr("src.tuning.run_training", fail_training)
     with pytest.raises(ValueError, match="Study has no completed trials"):
         tune(config)
 

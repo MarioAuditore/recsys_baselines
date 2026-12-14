@@ -9,13 +9,13 @@ from re import escape
 import pytest
 from omegaconf import OmegaConf
 
-from recsys.config import compose
-from recsys.tuning import _in_search_space, _search_specs, tune
+from src.config import compose
+from src.tuning import _in_search_space, _search_specs, tune
 
 
 def _cli(action, *arguments, env=None):
     proc = subprocess.run(
-        [sys.executable, "-m", f"recsys.{action}", *arguments],
+        [sys.executable, "-m", f"src.{action}", *arguments],
         capture_output=True,
         text=True,
         env=env,
