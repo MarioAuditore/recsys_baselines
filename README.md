@@ -246,11 +246,13 @@ python -m recsys.tune -cn ml1m.tuning.sasrec runtime=cpu \
 - **Search spaces** live under `tuning.space.model` and `tuning.space.training` in the search presets. A `categorical` field takes `choices`. An `int` or `float` field takes `low` and `high`, with `log: true` for logarithmic sampling. See the [MovieLens 1M SASRec search](configs/datasets/ml1m/tuning/sasrec.yaml) for an example.
 - **Grid search** uses explicit categorical choices for every parameter. Random and MostPopular have no hyperparameter search presets. See the [SASRec grid](configs/datasets/ml1m/tuning/sasrec_grid.yaml).
 
-Override the search space when tuning on larger GPUs. To hold batch size fixed during the study, give it a single choice such as `[1024]`.
+New TPE studies evaluate the resolved training preset as their first trial when all its tuned values fit the search space. This trial counts toward `tuning.trials`. If a value falls outside the space, the CLI warns and starts sampling from the configured space. Set `tuning.enqueue_default=false` to skip the starting trial.
+
+Override the search space when tuning on larger GPUs. Include the preset batch size in the choices to keep it in the starting trial. To hold batch size fixed and use it in the starting trial, set both `training.batch_size` and the single search choice to that value.
 
 ```bash
 python -m recsys.tune -cn ml1m.tuning.sasrec runtime=cuda \
-  'tuning.space.training.batch_size.choices=[512,1024,2048]'
+  'tuning.space.training.batch_size.choices=[128,512,1024]'
 ```
 
 Studies use `sqlite:///outputs/optuna.db` by default. Repeating the same study with the same settings and storage continues it, with `tuning.trials` controlling the budget of the new invocation. Use a distinct `tuning.study_name` and output path for another experiment, or `tuning.storage=null` for a fresh in-memory study.

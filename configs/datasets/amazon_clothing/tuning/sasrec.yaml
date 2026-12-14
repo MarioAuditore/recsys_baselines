@@ -9,6 +9,7 @@ tuning:
       embedding_dim:
         type: categorical
         choices:
+        - 16
         - 32
         - 64
         - 128
@@ -32,6 +33,9 @@ tuning:
         choices:
         - 1
         - 2
+        - 32
+        - 64
+        - 128
       learning_rate:
         type: float
         low: 0.0001

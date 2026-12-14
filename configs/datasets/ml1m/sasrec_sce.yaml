@@ -8,7 +8,9 @@ model:
   name: sasrec
   embedding_dim: 64
   heads: 2
-  blocks: 2
+  blocks: 3
+  dim_feedforward: 128
+  activation: gelu
   dropout: 0.2
   loss:
     name: sce
@@ -19,6 +21,6 @@ model:
 training:
   epochs: 100
   batch_size: 128
-  learning_rate: 0.001
+  learning_rate: 0.0025367616568376
   weight_decay: 0.0
 run_name: sasrec_sce_${dataset.name}_seed${seed}

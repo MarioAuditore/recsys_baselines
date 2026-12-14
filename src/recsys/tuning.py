@@ -1,7 +1,9 @@
 """Independent Optuna studies using the same training runner as normal experiments."""
 
 import csv
+import warnings
 from copy import deepcopy
+from math import isclose
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -47,6 +49,23 @@ def _search_specs(space, prefix=""):
             yield from _search_specs(spec, key)
 
 
+def _in_search_space(value, spec):
+    kind = spec["type"]
+    if kind == "categorical":
+        return value in spec["choices"]
+    if kind not in ("int", "float") or not isinstance(value, (int, float)):
+        return False
+    if not spec["low"] <= value <= spec["high"]:
+        return False
+    step = spec.get("step", 1 if kind == "int" else None)
+    if step is None:
+        return True
+    if step <= 0:
+        return False
+    offset = (value - spec["low"]) / step
+    return isclose(offset, round(offset), rel_tol=0, abs_tol=1e-8)
+
+
 def tune(config):
     if (
         config["fit_split"] != "train"
@@ -63,6 +82,7 @@ def tune(config):
     if not isinstance(space, dict):
         raise ValueError("tuning.space must be a mapping")
     search = {}
+    starting_params = {}
     missing = object()
     for key, spec in _search_specs(space):
         if key in search:
@@ -81,6 +101,7 @@ def tune(config):
         if key.startswith("training.") and config["model"]["loss"] is None:
             raise ValueError(f"Analytic models do not use training hyperparameters: {key}")
         search[key] = spec
+        starting_params[key] = value
     if options["sampler"] == "grid":
         if any(spec["type"] != "categorical" for spec in search.values()):
             raise ValueError("Grid spaces require categorical choices for every parameter")
@@ -135,6 +156,20 @@ def tune(config):
             # Restarting with the original seed repeats TPE's startup samples.
             seed = (config["seed"] + previous_trials) % (2**32)
             study.sampler = optuna.samplers.TPESampler(seed=seed)
+        elif options.get("enqueue_default", True):
+            outside_space = [
+                key
+                for key, value in starting_params.items()
+                if not _in_search_space(value, search[key])
+            ]
+            if outside_space:
+                warnings.warn(
+                    "Skipping the starting trial. Config values outside the search space: "
+                    + ", ".join(outside_space),
+                    stacklevel=2,
+                )
+            else:
+                study.enqueue_trial(starting_params, skip_if_exists=True)
     output = Path(config["output"]["dir"]) / "tuning" / name
     if storage is None:
         # Each in-memory study starts again at trial 0, so reserve its own directory.

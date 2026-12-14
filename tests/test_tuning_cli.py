@@ -10,7 +10,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from recsys.config import compose
-from recsys.tuning import tune
+from recsys.tuning import _in_search_space, _search_specs, tune
 
 
 def _cli(action, *arguments, env=None):
@@ -57,6 +57,12 @@ def test_every_experiment_composes(dataset):
             search = compose(config_name=f"{dataset}.tuning.{model}")
             assert search["dataset"] == cfg["dataset"] and search["model"] == cfg["model"]
             assert search["tuning"]["sampler"] == "tpe" and search["tuning"]["space"]
+            if model in {"sasrec", "sasrec_sce"}:
+                assert cfg["training"]["batch_size"] == 128
+                assert search["tuning"]["enqueue_default"]
+                resolved = OmegaConf.create(search)
+                for key, spec in _search_specs(search["tuning"]["space"]):
+                    assert _in_search_space(OmegaConf.select(resolved, key), spec), key
 
 
 def test_sasrec_training_values_are_independent_of_the_search_space():
@@ -74,7 +80,7 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     assert large["training"]["batch_size"] == 1024
     smoke = compose(["runtime=cpu_smoke"], config_name="ml1m.sasrec")
     assert smoke["training"]["batch_size"] == 8 and smoke["max_seq_length"] == 16
-    for dataset, choices in [("amazon_beauty", [4, 8]), ("ml1m", [64, 128])]:
+    for dataset, choices in [("amazon_beauty", [8, 32, 64, 128]), ("ml1m", [64, 128])]:
         search = compose(config_name=f"{dataset}.tuning.sasrec")
         assert search["tuning"]["space"]["training"]["batch_size"]["choices"] == choices
     sce = compose(config_name="ml1m.sasrec_sce")
@@ -87,6 +93,11 @@ def test_optuna_resume_and_export(make_config, tmp_path):
     cfg["training"]["epochs"] = 1
     preset = compose(
         ["tuning.space.model.dropout.high=0.4"], config_name="amazon_beauty.tuning.sasrec"
+    )
+    cfg["model"] = preset["model"]
+    cfg["training"].update(
+        batch_size=preset["training"]["batch_size"],
+        learning_rate=preset["training"]["learning_rate"],
     )
     space = preset["tuning"]["space"]
     assert space["model"]["dropout"]["high"] == 0.4
@@ -103,6 +114,10 @@ def test_optuna_resume_and_export(make_config, tmp_path):
         space=legacy_space,
     )
     first = tune(cfg)
+    resolved = OmegaConf.create(cfg)
+    assert first["trials"][0]["params"] == {
+        key: OmegaConf.select(resolved, key) for key in legacy_space
+    }
     cfg["tuning"]["space"] = space
     second = tune(cfg)
     assert first["identity"] == second["identity"]
@@ -118,6 +133,18 @@ def test_optuna_resume_and_export(make_config, tmp_path):
 
     with pytest.raises(ValueError, match="another experiment"):
         tune(mismatch)
+
+
+def test_tpe_skips_starting_config_outside_search_space(make_config):
+    cfg = make_config("itemknn")
+    cfg["tuning"].update(
+        trials=1,
+        storage=None,
+        space={"model.neighbors": {"type": "categorical", "choices": [1]}},
+    )
+    with pytest.warns(UserWarning, match=r"outside the search space: model\.neighbors"):
+        result = tune(cfg)
+    assert result["trials"][0]["params"] == {"model.neighbors": 1}
 
 
 @pytest.mark.parametrize(

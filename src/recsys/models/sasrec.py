@@ -8,16 +8,16 @@ from recsys.losses.sequence import build_sequence_loss
 
 
 class AttentionBlock(nn.Module):
-    def __init__(self, dim, heads, dropout):
+    def __init__(self, dim, heads, dropout, dim_feedforward, activation):
         super().__init__()
         self.attention_norm = nn.LayerNorm(dim, eps=1e-8)
         self.attention = nn.MultiheadAttention(dim, heads, dropout=dropout, batch_first=True)
         self.ffn_norm = nn.LayerNorm(dim, eps=1e-8)
         self.ffn = nn.Sequential(
-            nn.Linear(dim, dim),
-            nn.ReLU(),
+            nn.Linear(dim, dim_feedforward),
+            activation(),
             nn.Dropout(dropout),
-            nn.Linear(dim, dim),
+            nn.Linear(dim_feedforward, dim),
             nn.Dropout(dropout),
         )
 
@@ -40,13 +40,20 @@ class SASRec(nn.Module):
         dim = config["embedding_dim"]
         if dim % config["heads"]:
             raise ValueError("embedding_dim must be divisible by heads")
+        dim_feedforward = config.get("dim_feedforward", dim)
+        if dim_feedforward < 1:
+            raise ValueError("dim_feedforward must be positive")
+        activation_name = config.get("activation", "relu")
+        activation = {"relu": nn.ReLU, "gelu": nn.GELU}.get(activation_name)
+        if activation is None:
+            raise ValueError(f"Unsupported SASRec activation: {activation_name}")
         self.next_item_loss = build_sequence_loss(config["loss"])
         self.item_embedding = nn.Embedding(history.n_items + 1, dim, padding_idx=self.pad_id)
         self.position_embedding = nn.Embedding(self.length, dim)
         self.dropout = nn.Dropout(config["dropout"])
         self.blocks = nn.ModuleList(
             [
-                AttentionBlock(dim, config["heads"], config["dropout"])
+                AttentionBlock(dim, config["heads"], config["dropout"], dim_feedforward, activation)
                 for _ in range(config["blocks"])
             ]
         )

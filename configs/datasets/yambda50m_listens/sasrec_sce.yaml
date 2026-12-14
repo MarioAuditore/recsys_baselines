@@ -6,10 +6,12 @@ defaults:
 max_seq_length: 100
 model:
   name: sasrec
-  embedding_dim: 64
-  heads: 2
-  blocks: 2
-  dropout: 0.2
+  embedding_dim: 128
+  heads: 1
+  blocks: 4
+  dim_feedforward: 128
+  activation: gelu
+  dropout: 0.4
   loss:
     name: sce
     n_buckets: 8
@@ -18,7 +20,7 @@ model:
     mix_x: false
 training:
   epochs: 100
-  batch_size: 8
-  learning_rate: 0.001
+  batch_size: 128
+  learning_rate: 0.0025486160146378856
   weight_decay: 0.0
 run_name: sasrec_sce_${dataset.name}_seed${seed}

@@ -1,5 +1,6 @@
 # @package tuning
 sampler: tpe
+enqueue_default: true
 trials: 20
 timeout: null
 study_name: null

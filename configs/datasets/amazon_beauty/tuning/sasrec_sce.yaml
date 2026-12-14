@@ -21,7 +21,7 @@ tuning:
       blocks:
         type: int
         low: 1
-        high: 3
+        high: 4
       dropout:
         type: float
         low: 0.0
@@ -30,8 +30,8 @@ tuning:
       batch_size:
         type: categorical
         choices:
-        - 4
-        - 8
+        - 64
+        - 128
       learning_rate:
         type: float
         low: 0.0001
