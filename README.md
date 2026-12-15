@@ -70,7 +70,7 @@ Open `reports/ml1m_quickstart/metrics.md`. For a full run, [prepare the full dat
 
 ### Download and prepare a preset
 
-Both commands accept `-cn <dataset>.dataset`. The MovieLens preset prepares the full dataset by default.
+Run `src.download` first to get the raw file, then run `src.prepare` with the same `-cn <dataset>.dataset` preset. If the raw file is already on disk, start with `src.prepare` and pass `dataset.input_path=/absolute/path/to/file` if needed. The MovieLens preset prepares the full dataset by default.
 
 ```bash
 python -m src.download -cn ml1m.dataset
@@ -90,11 +90,25 @@ The downloader records the raw file's checksum. Preparation writes `train.csv`, 
 
 The Amazon presets download the publisher's unsplit 5-core ratings to `data/raw/<dataset>/5core/` and prepare them under `data/global_temporal_split/<dataset>_5core/`. The publisher applies 5-core filtering before the project filters ratings and splits the events. The resulting training split can contain users or items with fewer than five events. [Amazon Reviews 2023 5-core files](https://amazon-reviews-2023.github.io/data_processing/5core.html#before-data-splitting)
 
+### Download another Amazon category
+
+Reuse an Amazon preset. Set the exact, case-sensitive category and a distinct local dataset name. Keep the same overrides for training or tuning.
+
+```bash
+python -m src.download -cn amazon_beauty.dataset \
+  dataset.category=Books dataset.name=amazon_books
+python -m src.prepare -cn amazon_beauty.dataset \
+  dataset.category=Books dataset.name=amazon_books
+```
+
+The example prepares `data/global_temporal_split/amazon_books_5core/`. See the [publisher's 5-core category names](https://amazon-reviews-2023.github.io/data_processing/5core.html#statistics).
+
 ### Change the preparation budget or filters
 
 The default RAM budget for DuckDB's buffer manager is **2 GB**. DuckDB can spill temporary data to disk, and total process memory can exceed the buffer budget. Use `preparation.memory_limit` to adjust it. [DuckDB memory limit](https://duckdb.org/docs/stable/configuration/pragmas#memory-limit)
 
 ```bash
+python -m src.download -cn amazon_beauty.dataset
 python -m src.prepare -cn amazon_beauty.dataset preparation.memory_limit=8GB
 ```
 
@@ -115,7 +129,7 @@ Set `preparation.listen_threshold=null` to keep all listens. The full preparatio
 
 Both strategies build user and item mappings from training. Held-out events with unknown users or items are excluded and counted in `metadata.json`. Prepared timestamps are in milliseconds, IDs are zero-based, and repeated events are preserved.
 
-A separate `dataset.path` lets you keep a **different global split ratio** alongside the default.
+The split examples below use the MovieLens archive from the [download step](#download-and-prepare-a-preset). A separate `dataset.path` lets you keep a **different global split ratio** alongside the default.
 
 ```bash
 python -m src.prepare -cn ml1m.dataset \
@@ -139,22 +153,9 @@ python -m src.train -cn ml1m.sasrec \
 
 Evaluate `outputs/sasrec_ml1m_loo_seed42/best.pt` as usual. Both holdouts use training history by default. To include validation events in test history, [fine-tune or refit](#resume-fine-tune-or-refit) after choosing the hyperparameters.
 
-### Download another Amazon category
-
-Reuse an Amazon preset. Set the exact, case-sensitive category and a distinct local dataset name. Keep the same overrides for training or tuning.
-
-```bash
-python -m src.download -cn amazon_beauty.dataset \
-  dataset.category=Books dataset.name=amazon_books
-python -m src.prepare -cn amazon_beauty.dataset \
-  dataset.category=Books dataset.name=amazon_books
-```
-
-The example prepares `data/global_temporal_split/amazon_books_5core/`. See the [publisher's 5-core category names](https://amazon-reviews-2023.github.io/data_processing/5core.html#statistics).
-
 ### Prepare your own CSV
 
-Use the [generic dataset preset](configs/datasets/dataset.yaml) with `timestamp,item_id,user_id` and an optional `rating` column. Set `dataset.timestamp_scale=1000` for seconds or `1` for milliseconds.
+Start with `src.prepare` when you have a local CSV. The [generic preset](configs/datasets/dataset.yaml) expects `timestamp,item_id,user_id` and an optional `rating` column. Set `dataset.timestamp_scale=1000` for seconds or `1` for milliseconds.
 
 ```bash
 python -m src.prepare -cn datasets.dataset dataset.name=my_dataset \
