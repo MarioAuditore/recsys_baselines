@@ -1,12 +1,11 @@
 # @package _global_
 defaults:
+- general
 - _self_
 - evaluation: default
 - override hydra/job_logging: disabled
-seed: 42
 fit_split: train
 target_split: all
-max_seq_length: 50
 min_history: 2
 checkpoint: null
 split: test
@@ -32,7 +31,6 @@ preparation:
   sample_seed: 42
   memory_limit: 2GB
 training:
-  epochs: 100
   batch_size: 128
   learning_rate: 0.001
   optimizer: adam
@@ -40,7 +38,6 @@ training:
   gradient_clip: 5.0
   amp: false
   validate: null
-  patience: 50
   max_batches: null
   scheduler:
     step_size: 1000000

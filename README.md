@@ -195,6 +195,8 @@ SASRec CE/SCE, LightGCN, and UltraGCN were smoke-tested on an M1 Pro with PyTorc
 
 Edit `model` and `training` in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. The search presets under [`tuning/`](configs/datasets/ml1m/tuning/) define which values Optuna can try. To change one run, pass `key=value` overrides.
 
+Set `max_seq_length` in the dataset's [`dataset.yaml`](configs/datasets/ml1m/dataset.yaml) to change the history length for all its models. Training and tuning presets inherit this value. Pass an override such as `max_seq_length=50` for one run.
+
 ```bash
 python -m src.train -cn ml1m.sasrec runtime=cuda \
   training.batch_size=1024 run_name=sasrec_ml1m_cuda_bs1024_seed42
@@ -211,7 +213,7 @@ python -m src.train -cn ml1m.sasrec runtime=cuda \
 
 All models use the same effective history, built from each user's most recent `max_seq_length` fit events. Users need at least `min_history` events. That history defines the active item catalog.
 
-The [base config](configs/base.yaml) allows up to **100 epochs** and defaults to **50 epochs of patience**. By default, neural runs fit on training data and validate each epoch to select the best checkpoint by **NDCG@10**. Use a regular runtime and `training.max_batches=null` for full epochs. Analytic baselines fit once. [Evaluation defaults](configs/evaluation/default.yaml)
+The [general config](configs/general.yaml) sets a **1,000-epoch budget** and **100 epochs of patience**. By default, neural runs fit on training data, validate each epoch, and select the best checkpoint by **NDCG@10**. Early stopping counts epochs without improvement on that metric. Use a regular runtime and `training.max_batches=null` for full epochs. Analytic baselines fit once. [Evaluation defaults](configs/evaluation/default.yaml)
 
 | File in `outputs/<run_name>/` | Contents |
 | --- | --- |

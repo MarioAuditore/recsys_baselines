@@ -3,7 +3,6 @@ defaults:
 - dataset
 - _self_
 - /execution
-max_seq_length: 50
 model:
   name: mostpopular
   loss: null

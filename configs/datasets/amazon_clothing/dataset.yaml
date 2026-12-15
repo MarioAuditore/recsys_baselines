@@ -2,6 +2,7 @@
 defaults:
 - /base
 - _self_
+max_seq_length: 50
 dataset:
   name: amazon_clothing
   source: amazon_5core

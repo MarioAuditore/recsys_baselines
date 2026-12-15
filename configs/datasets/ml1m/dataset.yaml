@@ -2,6 +2,7 @@
 defaults:
 - /base
 - _self_
+max_seq_length: 100
 dataset:
   name: ml1m
   source: ml1m

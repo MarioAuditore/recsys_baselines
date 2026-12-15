@@ -1,0 +1,5 @@
+# @package _global_
+seed: 42
+training:
+  epochs: 1000
+  patience: 100

@@ -4,6 +4,7 @@ defaults:
 - _self_
 - /model: sasrec
 - /execution
+max_seq_length: 50
 dataset:
   name: custom
   source: csv

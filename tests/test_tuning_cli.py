@@ -26,18 +26,20 @@ def _cli(action, *arguments, env=None):
 
 
 @pytest.mark.parametrize(
-    "dataset",
+    ("dataset", "max_seq_length"),
     [
-        "ml1m",
-        "amazon_beauty",
-        "amazon_clothing",
-        "amazon_sports",
-        "yambda50m_listens",
-        "yambda50m_likes",
+        ("ml1m", 100),
+        ("amazon_beauty", 50),
+        ("amazon_clothing", 50),
+        ("amazon_sports", 50),
+        ("yambda50m_listens", 100),
+        ("yambda50m_likes", 100),
     ],
 )
-def test_every_experiment_composes(dataset):
-    assert compose(config_name=f"{dataset}.dataset")["dataset"]["name"] == dataset
+def test_every_experiment_composes(dataset, max_seq_length):
+    source = compose(config_name=f"{dataset}.dataset")
+    assert source["dataset"]["name"] == dataset
+    assert source["max_seq_length"] == max_seq_length
     models = (
         "random",
         "mostpopular",
@@ -52,11 +54,15 @@ def test_every_experiment_composes(dataset):
         cfg = compose(config_name=f"{dataset}.{model}")
         assert cfg["dataset"]["name"] == dataset
         assert cfg["model"]["name"] == model.removesuffix("_sce")
+        assert cfg["max_seq_length"] == max_seq_length
+        assert cfg["training"]["epochs"] == 1000 and cfg["training"]["patience"] == 100
         assert cfg["training"]["batch_size"] > 0
         assert not cfg.get("tuning", {}).get("space")
         if model not in {"random", "mostpopular"}:
             search = compose(config_name=f"{dataset}.tuning.{model}")
             assert search["dataset"] == cfg["dataset"] and search["model"] == cfg["model"]
+            assert search["max_seq_length"] == max_seq_length
+            assert search["training"] == cfg["training"]
             assert search["tuning"]["sampler"] == "tpe" and search["tuning"]["space"]
             if model in {"sasrec", "sasrec_sce"}:
                 assert cfg["training"]["batch_size"] == 128
@@ -81,6 +87,7 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     assert large["training"]["batch_size"] == 1024
     smoke = compose(["runtime=cpu_smoke"], config_name="ml1m.sasrec")
     assert smoke["training"]["batch_size"] == 8 and smoke["max_seq_length"] == 16
+    assert smoke["training"]["epochs"] == 2 and smoke["training"]["patience"] is None
     for dataset, choices in [("amazon_beauty", [8, 32, 64, 128]), ("ml1m", [64, 128])]:
         search = compose(config_name=f"{dataset}.tuning.sasrec")
         assert search["tuning"]["space"]["training"]["batch_size"]["choices"] == choices

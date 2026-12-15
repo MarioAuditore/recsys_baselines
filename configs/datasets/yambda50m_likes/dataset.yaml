@@ -2,6 +2,7 @@
 defaults:
 - /base
 - _self_
+max_seq_length: 100
 dataset:
   name: yambda50m_likes
   source: yambda
