@@ -3,8 +3,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from src.evaluation import build_queries, compute_metrics, exact_topk, popularity_buckets
+from src.evaluation.ranking import _rank_tensor_topk, _select_tensor_topk
 from src.models import build_model
 from src.training import evaluate_checkpoint, run_training
 
@@ -60,7 +62,17 @@ def test_repeat_target_is_not_masked(prepared):
 
 
 @pytest.mark.parametrize("block_size", [2, 4, 20])
-def test_partial_ranking_matches_full_sort_with_ties_and_seen_masks(block_size):
+@pytest.mark.parametrize(
+    "device",
+    [
+        None,
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+        ),
+    ],
+)
+def test_partial_ranking_matches_full_sort_with_ties_and_seen_masks(block_size, device):
     items = np.array([4, 6, 1, 0, 7, 2, 3, 5])
     scores = np.array([[3, 2, 2, 2, 2, 1, 3, 2], [1] * 8, [2] * 8], dtype=float)
     seen = {0: {1, 3}, 1: {0, 2, 3, 4, 5, 6}, 2: set(items)}
@@ -75,7 +87,8 @@ def test_partial_ranking_matches_full_sort_with_ties_and_seen_masks(block_size):
             return users
 
         def score(self, users, candidates):
-            return scores[np.ix_(users, candidates)]
+            block = scores[np.ix_(users, candidates)]
+            return block if device is None else torch.as_tensor(block, device=device)
 
     dense = scores[:, items].copy()
     for row, masked in seen.items():
@@ -86,6 +99,27 @@ def test_partial_ranking_matches_full_sort_with_ties_and_seen_masks(block_size):
         FixedScores(), history, users, 3, item_block_size=block_size, filter_seen=True
     )
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_tensor_selection_matches_dense_sort_across_blocks():
+    rng = np.random.default_rng(42)
+    ids = np.stack([rng.permutation(23) for _ in range(6)])
+    scores = rng.integers(-2, 3, size=ids.shape).astype(np.float32)
+    scores[rng.random(ids.shape) < 0.4] = -np.inf
+    scores[-1] = -np.inf
+    for k in (1, 5, 23):
+        best_ids = torch.empty((len(ids), 0), dtype=torch.long)
+        best_scores = torch.empty((len(ids), 0))
+        for start in range(0, ids.shape[1], 7):
+            best_ids, best_scores = _select_tensor_topk(
+                torch.cat((best_ids, torch.from_numpy(ids[:, start : start + 7])), dim=1),
+                torch.cat((best_scores, torch.from_numpy(scores[:, start : start + 7])), dim=1),
+                k,
+            )
+        order = np.lexsort((ids, -scores), axis=1)[:, :k]
+        expected = np.take_along_axis(ids, order, axis=1)
+        expected[~np.isfinite(np.take_along_axis(scores, order, axis=1))] = -1
+        np.testing.assert_array_equal(_rank_tensor_topk(best_ids, best_scores).numpy(), expected)
 
 
 def test_bucket_ties_are_deterministic():

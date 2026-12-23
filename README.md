@@ -264,7 +264,7 @@ python -m src.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
   output.path=results/ml1m_gpu/sasrec_test_seed42.json
 ```
 
-Use `runtime=mps` on Apple Silicon. Neural models score candidate blocks on the GPU. Exact ranking and metric computation run on CPU. Tune the two evaluation batch sizes independently of the training batch size.
+CUDA neural models score and rank candidate blocks on the GPU, then send the top item IDs to the CPU for metrics. Use `runtime=mps` on Apple Silicon to score on the GPU with CPU ranking. Tune the two evaluation batch sizes independently of the training batch size.
 
 ### Interpret the metrics
 

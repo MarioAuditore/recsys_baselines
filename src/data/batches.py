@@ -30,33 +30,47 @@ def sample_negatives(users, history, count, distribution="uniform", alpha=0.75):
     """Draw unseen active items with replacement for each user."""
     if count < 1 or distribution not in ("uniform", "popularity"):
         raise ValueError("Invalid negative sampling configuration")
+    if not len(users):
+        return np.empty((0, count), dtype=np.int64)
+
+    items = history.items
+    matrix = history.matrix
+    users = np.asarray(users, dtype=np.intp)
+    starts, stops = matrix.indptr[users], matrix.indptr[users + 1]
+    saturated = np.flatnonzero(stops - starts == len(items))
+    if len(saturated):
+        raise ValueError(f"User {users[saturated[0]]} has no unobserved negative candidates")
+
     probabilities = None
     if distribution == "popularity":
-        probabilities = history.popularity[history.items].astype(float) ** alpha
-        probabilities /= probabilities.sum()
-    result = np.empty((len(users), count), dtype=np.int64)
-    for row, user in enumerate(users):
-        observed = history.matrix[int(user)].indices
-        if len(observed) == len(history.items):
-            raise ValueError(f"User {user} has no unobserved negative candidates")
-        sample = np.random.choice(history.items, size=count, p=probabilities)
+        probabilities = history.popularity[items].astype(float) ** alpha
+        total = probabilities.sum()
+        if not np.isfinite(total) or total <= 0:
+            raise ValueError("Invalid negative sampling probabilities")
+        probabilities /= total
+        cumulative = probabilities.cumsum()
+        cumulative /= cumulative[-1]
+
+    def draw(size):
+        if probabilities is None:
+            return np.random.choice(items, size=size)
+        return items[np.searchsorted(cumulative, np.random.random_sample(size), side="right")]
+
+    result = draw((len(users), count)).astype(np.int64, copy=False)
+    for sample, start, stop in zip(result, starts, stops, strict=True):
+        observed = matrix.indices[start:stop]
         invalid = np.isin(sample, observed)
         for _ in range(10):
             if not invalid.any():
                 break
-            sample[invalid] = np.random.choice(
-                history.items, size=int(invalid.sum()), p=probabilities
-            )
+            sample[invalid] = draw(int(invalid.sum()))
             invalid = np.isin(sample, observed)
         if invalid.any():
-            allowed = ~np.isin(history.items, observed)
+            allowed = ~np.isin(items, observed)
             weights = probabilities[allowed] if probabilities is not None else None
             if weights is not None:
                 weights = weights / weights.sum()
-            sample[invalid] = np.random.choice(
-                history.items[allowed], int(invalid.sum()), p=weights
-            )
-        result[row] = sample
+            sample[invalid] = np.random.choice(items[allowed], int(invalid.sum()), p=weights)
     return result
 
 

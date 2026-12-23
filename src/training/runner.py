@@ -17,6 +17,7 @@ from src.models.baselines import Baseline
 from src.training.checkpoints import (
     checkpoint_dataset_path,
     load_checkpoint,
+    publish_checkpoint,
     restore_rng,
     rng_state,
     save_checkpoint,
@@ -183,7 +184,7 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
         _discard_uncommitted_epochs(history_path, start_epoch)
         # An interruption after saving last.pt can leave best.pt missing or stale.
         if start_epoch == best_epoch:
-            save_checkpoint(best_path, previous)
+            publish_checkpoint(best_path, last_path)
     else:
         history_path.write_text("")
 
@@ -260,7 +261,7 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
             }
             save_checkpoint(last_path, payload)
             if improved:
-                save_checkpoint(best_path, payload)
+                publish_checkpoint(best_path, last_path)
             metrics = {"loss": f"{loss:.5f}"} if loss is not None else {}
             if validation is not None:
                 cutoff = evaluation["selection_metric"].rsplit("@", 1)[-1]

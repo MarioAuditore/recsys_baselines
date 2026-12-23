@@ -1,6 +1,7 @@
 """Checkpoints are trusted local artifacts, not a format for untrusted downloads."""
 
 import random
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,17 @@ def restore_rng(state):
 def save_checkpoint(path, payload):
     with atomic_path(path, overwrite=True) as temporary:
         torch.save(payload, temporary)
+
+
+def publish_checkpoint(path, source):
+    """Atomically publish a second name for an already serialized checkpoint."""
+    try:
+        with atomic_path(path, overwrite=True) as temporary:
+            temporary.unlink()
+            temporary.hardlink_to(source)
+    except OSError:
+        with atomic_path(path, overwrite=True) as temporary:
+            shutil.copyfile(source, temporary)
 
 
 def load_checkpoint(path):

@@ -2,16 +2,18 @@ import csv
 import gzip
 import json
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from scipy import sparse
 
 from src.config import compose
 from src.data import PreparedDataset, prepare
-from src.data.batches import graph_batches, sequence_batches
+from src.data.batches import graph_batches, sample_negatives, sequence_batches
 from src.data.sources import normalize, raw_events, source_url
 
 
@@ -62,6 +64,32 @@ def test_checksum_catches_modified_data(prepared):
         stream.write("1,0,0\n")
     with pytest.raises(ValueError, match="checksum"):
         dataset.split("train")
+
+
+@pytest.mark.parametrize("distribution", ["uniform", "popularity"])
+def test_graph_negative_sampling_respects_active_catalog_and_weights(distribution):
+    items = np.array([0, 2, 4, 7])
+    popularity = np.array([1, 0, 3, 0, 7, 0, 0, 9])
+    rows = [0, 1, 1, 1, 2, 2, 2, 2]
+    cols = [2, 0, 2, 7, 0, 2, 4, 7]
+    history = SimpleNamespace(
+        items=items,
+        popularity=popularity,
+        matrix=sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(3, 8)),
+    )
+    np.random.seed(17)
+    samples = sample_negatives([0, 1, 0], history, 4000, distribution, alpha=1.0)
+    assert samples.shape == (3, 4000)
+    assert (samples[1] == 4).all()
+    allowed = np.array([0, 4, 7])
+    counts = np.bincount(samples[[0, 2]].ravel(), minlength=8)
+    assert counts[allowed].sum() == 8000
+    expected = popularity[allowed] / popularity[allowed].sum()
+    if distribution == "uniform":
+        expected = np.full(3, 1 / 3)
+    np.testing.assert_allclose(counts[allowed] / 8000, expected, atol=0.025)
+    with pytest.raises(ValueError, match="no unobserved negative candidates"):
+        sample_negatives([2], history, 1, distribution)
 
 
 def test_adapters_and_thresholds(tmp_path):

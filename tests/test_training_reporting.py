@@ -53,16 +53,29 @@ def test_resume_matches_uninterrupted(make_config):
     assert a["global_step"] == b["global_step"]
 
 
-def test_resume_restores_best_after_interrupted_publication(make_config, monkeypatch):
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_resume_restores_best_after_interrupted_publication(make_config, monkeypatch, hard_links):
     config = make_config()
     config["training"]["epochs"] = 1
     objectives = iter([0.8, 0.4])
+    serialized = []
 
     def validate(model, dataset, history, evaluation):
         objective = next(objectives)
         return {"metrics": {evaluation["selection_metric"]: objective}}, objective
 
+    def save(path, payload):
+        serialized.append(path.name)
+        save_checkpoint(path, payload)
+
+    if not hard_links:
+
+        def unsupported(self, source):
+            raise OSError("Hard links unavailable")
+
+        monkeypatch.setattr(Path, "hardlink_to", unsupported)
     monkeypatch.setattr("src.training.runner._validate_epoch", validate)
+    monkeypatch.setattr("src.training.runner.save_checkpoint", save)
     first = run_training(config)
     best = Path(first["best_checkpoint"])
     best.unlink()
@@ -73,6 +86,7 @@ def test_resume_restores_best_after_interrupted_publication(make_config, monkeyp
 
     assert load_checkpoint(best)["epoch"] == 1
     assert load_checkpoint(resumed["last_checkpoint"])["epoch"] == 2
+    assert serialized == ["last.pt", "last.pt"]
 
 
 @pytest.mark.parametrize("relocation", ["legacy", "flattened"])

@@ -14,13 +14,14 @@ def item_neighbors(matrix, neighbors, block_size=128, mode="cosine", shrinkage=0
     indices = np.zeros((n_items, k), dtype=np.int64)
     weights = np.zeros((n_items, k), dtype=np.float32)
     degree = np.asarray(matrix.sum(0)).ravel()
+    item_users = matrix.T.tocsr()
     if mode == "ultra":
         # row sums of M.T @ M without constructing that product
         co_degree = np.asarray(matrix.T @ np.asarray(matrix.sum(1)).ravel()).ravel()
         if not diagonal:
             co_degree -= degree
     for start in range(0, n_items, block_size):
-        block = (matrix[:, start : start + block_size].T @ matrix).tocsr()
+        block = item_users[start : start + block_size] @ matrix
         for local in range(block.shape[0]):
             item = start + local
             lo, hi = block.indptr[local : local + 2]
