@@ -7,6 +7,8 @@ Padding is removed before selection; only active catalog embeddings are passed i
 import torch
 from torch.nn import functional as F
 
+from src.errors import InvalidHyperparameters
+
 
 def scalable_cross_entropy(
     x,
@@ -21,7 +23,7 @@ def scalable_cross_entropy(
     if x.ndim != 2 or not len(x):
         raise ValueError("SCE needs a nonempty [positions, hidden] tensor")
     if min(n_buckets, bucket_size_x, bucket_size_y) < 1:
-        raise ValueError("SCE bucket counts/sizes must be positive")
+        raise InvalidHyperparameters("SCE bucket counts/sizes must be positive")
     bx, by = min(bucket_size_x, len(x)), min(bucket_size_y, len(weight))
     with torch.no_grad():
         if projections is not None:

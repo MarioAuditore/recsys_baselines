@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from src.data.batches import sequence_batches
+from src.errors import InvalidHyperparameters
 from src.losses.sequence import build_sequence_loss
 
 
@@ -38,15 +39,19 @@ class SASRec(nn.Module):
             max(len(history.sequence(u)) for u in history.users)
         )
         dim = config["embedding_dim"]
+        if min(dim, config["heads"]) < 1:
+            raise InvalidHyperparameters("embedding_dim and heads must be positive")
         if dim % config["heads"]:
-            raise ValueError("embedding_dim must be divisible by heads")
+            raise InvalidHyperparameters("embedding_dim must be divisible by heads")
         dim_feedforward = config.get("dim_feedforward", dim)
         if dim_feedforward < 1:
-            raise ValueError("dim_feedforward must be positive")
+            raise InvalidHyperparameters("dim_feedforward must be positive")
         activation_name = config.get("activation", "relu")
         activation = {"relu": nn.ReLU, "gelu": nn.GELU}.get(activation_name)
         if activation is None:
-            raise ValueError(f"Unsupported SASRec activation: {activation_name}")
+            raise InvalidHyperparameters(f"Unsupported SASRec activation: {activation_name}")
+        if not 0 <= config["dropout"] <= 1:
+            raise InvalidHyperparameters("SASRec dropout must be between 0 and 1")
         self.next_item_loss = build_sequence_loss(config["loss"])
         self.item_embedding = nn.Embedding(history.n_items + 1, dim, padding_idx=self.pad_id)
         self.position_embedding = nn.Embedding(self.length, dim)
@@ -115,7 +120,7 @@ class SASRec(nn.Module):
 
     def encode(self, users, history):
         device = self.item_embedding.weight.device
-        sequences = torch.as_tensor(history.padded(users, self.length), device=device)
+        sequences = torch.as_tensor(history.padded(users, max_length=self.length), device=device)
         lengths = (sequences != self.pad_id).sum(1)
         hidden = self(sequences)
         return hidden[torch.arange(len(users), device=device), lengths - 1]

@@ -79,6 +79,25 @@ def test_new_neural_model_supplies_its_own_batches(make_config, monkeypatch):
     assert result["metrics"]["ndcg@3"] is not None
 
 
+@pytest.mark.parametrize("model_length", [4, 100])
+def test_sasrec_eval_pads_to_batch_length_capped_by_model(prepared, make_config, model_length):
+    dataset, _ = prepared
+    history = dataset.history("train", 100)
+    model = build_model(dataset.history("train", model_length), make_config()["model"])
+    model.prepare_scoring(history)
+    users = history.users[:3]
+    longest = max(len(history.sequence(user)) for user in users)
+    sequences = torch.as_tensor(history.padded(users, model.length))
+    lengths = (sequences != model.pad_id).sum(1)
+
+    with torch.inference_mode():
+        expected = model(sequences)[torch.arange(len(users)), lengths - 1]
+        with patch.object(model, "forward", wraps=model.forward) as forward:
+            actual = model.encode(users, history)
+        assert forward.call_args.args[0].shape == (len(users), min(longest, model_length))
+    torch.testing.assert_close(actual, expected)
+
+
 def test_item_zero_and_padding(prepared, make_config):
     dataset, _ = prepared
     history = dataset.history("train", 6)

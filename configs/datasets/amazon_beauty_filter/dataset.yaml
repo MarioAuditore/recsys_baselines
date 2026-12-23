@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+- /base
+- _self_
+max_seq_length: 50
+dataset:
+  name: amazon_beauty_filter
+  source: amazon_5core
+  path: data/global_temporal_split/${dataset.name}
+  input_path: data/raw/amazon_beauty/5core/${dataset.category}.csv.gz
+  url: null
+  time_origin: unix_utc
+  category: Beauty_and_Personal_Care
+  timestamp_scale: 1
+preparation:
+  min_rating: 4

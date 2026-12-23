@@ -93,8 +93,8 @@ def raw_events(dataset):
                 played = rows["played_ratio_pct"][index] if "played_ratio_pct" in rows else None
                 yield (
                     rows["timestamp"][index],
-                    str(rows["item_id"][index]),
-                    str(rows["uid"][index]),
+                    rows["item_id"][index],
+                    rows["uid"][index],
                     None,
                     played,
                 )

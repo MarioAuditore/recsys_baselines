@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -56,6 +57,35 @@ def test_repeat_target_is_not_masked(prepared):
     assert all(target in history.seen[user] for user, target in zip(users, targets))
     new_users, _, _ = build_queries(dataset, history, "test", "next_new_item")
     assert len(new_users) == 0
+
+
+@pytest.mark.parametrize("block_size", [2, 4, 20])
+def test_partial_ranking_matches_full_sort_with_ties_and_seen_masks(block_size):
+    items = np.array([4, 6, 1, 0, 7, 2, 3, 5])
+    scores = np.array([[3, 2, 2, 2, 2, 1, 3, 2], [1] * 8, [2] * 8], dtype=float)
+    seen = {0: {1, 3}, 1: {0, 2, 3, 4, 5, 6}, 2: set(items)}
+    history = SimpleNamespace(items=items, seen=seen)
+    users = np.arange(len(scores))
+
+    class FixedScores:
+        def prepare_scoring(self, history):
+            pass
+
+        def encode(self, users, history):
+            return users
+
+        def score(self, users, candidates):
+            return scores[np.ix_(users, candidates)]
+
+    dense = scores[:, items].copy()
+    for row, masked in seen.items():
+        dense[row, np.isin(items, list(masked))] = -np.inf
+    order = np.lexsort((np.broadcast_to(items, dense.shape), -dense), axis=1)[:, :3]
+    expected = np.where(np.isfinite(np.take_along_axis(dense, order, axis=1)), items[order], -1)
+    actual = exact_topk(
+        FixedScores(), history, users, 3, item_block_size=block_size, filter_seen=True
+    )
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_bucket_ties_are_deterministic():

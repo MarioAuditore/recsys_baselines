@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+- dataset
+- _self_
+- /execution
+model:
+  name: mostpopular
+  loss: null
+training:
+  batch_size: 1024

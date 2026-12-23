@@ -10,10 +10,12 @@ from tqdm import tqdm
 
 from src.artifacts import fingerprint, write_json
 from src.data import PreparedDataset
+from src.errors import InvalidHyperparameters
 from src.evaluation import evaluate_model
 from src.models import build_model
 from src.models.baselines import Baseline
 from src.training.checkpoints import (
+    checkpoint_dataset_path,
     load_checkpoint,
     restore_rng,
     rng_state,
@@ -37,7 +39,10 @@ def _validate_config(config, mode):
     if target == "val" and config["fit_split"] != "train_val":
         raise ValueError("val targets need fit_split=train_val to supply past context")
     if config["training"]["epochs"] < 1 or config["training"]["batch_size"] < 1:
-        raise ValueError("epochs and batch_size must be positive")
+        raise InvalidHyperparameters("epochs and batch_size must be positive")
+    max_batches = config["training"]["max_batches"]
+    if max_batches is not None and max_batches < 1:
+        raise InvalidHyperparameters("max_batches must be positive or null")
 
     validate = config["training"]["validate"]
     if validate is None:
@@ -96,8 +101,11 @@ def _validate_epoch(model, dataset, history, evaluation):
     return result, objective
 
 
-def run_training(config, mode="train", epoch_callback=None):
-    """Run one fit with optional validation. The callback receives each validation objective."""
+def run_training(config, mode="train", epoch_callback=None, *, prepared_data=None):
+    """Run one fit, optionally reusing a prepared dataset and its matching history.
+
+    If given, `epoch_callback` receives each validation objective.
+    """
     config = deepcopy(config)
     validate = _validate_config(config, mode)
     options = config["training"]
@@ -105,16 +113,28 @@ def run_training(config, mode="train", epoch_callback=None):
     seed_everything(config["seed"])
     device = configure_device(config["runtime"])
     if options["amp"] and not device.startswith("cuda"):
-        raise ValueError("AMP currently supported only on CUDA")
+        raise InvalidHyperparameters("AMP currently supported only on CUDA")
 
-    dataset = PreparedDataset(config["dataset"]["path"])
-    history = dataset.history(config["fit_split"], config["max_seq_length"], config["min_history"])
-    model = build_model(history, config["model"], config["seed"], device)
-    analytic = isinstance(model, Baseline)
-    position_length = getattr(model, "max_position_length", None)
     previous = None
     if mode != "train":
         previous = load_checkpoint(config["checkpoint"])
+        config["dataset"]["path"] = checkpoint_dataset_path(config["dataset"]["path"], previous)
+    history_settings = (config["fit_split"], config["max_seq_length"], config["min_history"])
+    dataset_path = config["dataset"]["path"]
+    if prepared_data is None:
+        dataset = PreparedDataset(dataset_path)
+        history = dataset.history(*history_settings)
+    else:
+        dataset, history = prepared_data
+        if (
+            dataset.path != Path(dataset_path)
+            or (history.fit_split, history.max_seq_length, history.min_history) != history_settings
+        ):
+            raise ValueError("Prepared data does not match the configured dataset and history")
+    model = build_model(history, config["model"], config["seed"], device)
+    analytic = isinstance(model, Baseline)
+    position_length = getattr(model, "max_position_length", None)
+    if previous is not None:
         _restore_model(model, previous, config, dataset, position_length)
 
     output = Path(config["output"]["dir"])

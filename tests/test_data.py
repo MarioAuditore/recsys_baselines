@@ -39,6 +39,7 @@ def test_history_shared_truncation_and_refit(prepared):
     dataset, _ = prepared
     hist = dataset.history("train", 3)
     refit = dataset.history("train_val", 3)
+    assert hist.full is dataset.split("train")
     for user in hist.users:
         np.testing.assert_array_equal(
             hist.sequence(user),
@@ -109,17 +110,29 @@ def test_adapters_and_thresholds(tmp_path):
         "timestamp_scale": 1000,
     }
     output = tmp_path / "normalized.csv"
-    counts = normalize(
-        cfg, output, {"min_rating": 4, "listen_threshold": 50, "listen_operator": "gt"}
-    )
+    unfiltered = compose(config_name="yambda50m_listens.dataset")
+    filtered = compose(config_name="yambda_50m_listens_filter.dataset")
+    counts = normalize(cfg, output, unfiltered["preparation"])
+    assert counts["accepted"] == 3 and counts["listen_removed"] == 0
+    counts = normalize(cfg, output, filtered["preparation"])
     assert counts["accepted"] == 2
     with output.open() as stream:
         rows = list(csv.DictReader(stream))
     assert rows[0]["timestamp"] == "5000"
-    counts = normalize(
-        cfg, output, {"min_rating": 4, "listen_threshold": 50, "listen_operator": "ge"}
-    )
+    counts = normalize(cfg, output, filtered["preparation"] | {"listen_operator": "ge"})
     assert counts["accepted"] == 3
+
+
+@pytest.mark.parametrize("column", ["uid", "item_id"])
+def test_yambda_rejects_null_ids(column, tmp_path):
+    path = tmp_path / "listens.parquet"
+    events = {"uid": [1, 2], "item_id": [2, 3], "timestamp": [5, 6], "played_ratio_pct": [99, 99]}
+    events[column][1] = None
+    pq.write_table(pa.table(events), path)
+    config = compose(config_name="yambda50m_listens.dataset")
+    config["dataset"]["input_path"] = str(path)
+    with pytest.raises(ValueError, match="Missing required field in source event 1"):
+        normalize(config["dataset"], tmp_path / "normalized.csv", config["preparation"])
 
 
 @pytest.mark.parametrize(
@@ -142,6 +155,9 @@ def test_amazon_5core_ratings(name, category, tmp_path):
     dataset["input_path"] = str(sample)
     output = tmp_path / "normalized.csv"
     counts = normalize(dataset, output, config["preparation"])
+    assert counts["accepted"] == 2 and counts["rating_removed"] == 0
+    filtered = compose(config_name=f"{name}_filter.dataset")
+    counts = normalize(dataset, output, filtered["preparation"])
     assert counts["raw"] == 2 and counts["rating_removed"] == 1
     with output.open() as stream:
         assert list(csv.DictReader(stream)) == [

@@ -30,7 +30,12 @@ def _config_name(name):
     dataset_preset = nested.removeprefix("datasets/")
     if dataset_preset == "csv/dataset":
         dataset_preset = "dataset"
-    for candidate in (stem, nested, f"datasets/{dataset_preset}"):
+    alias = dataset_preset
+    if dataset_preset.startswith("yambda_50m_"):
+        alias = "yambda50m_" + dataset_preset.removeprefix("yambda_50m_")
+    elif dataset_preset.startswith("yambda50m_"):
+        alias = "yambda_50m_" + dataset_preset.removeprefix("yambda50m_")
+    for candidate in (stem, nested, f"datasets/{dataset_preset}", f"datasets/{alias}"):
         if (configs / f"{candidate}.yaml").is_file():
             return candidate + name[len(stem) :]
     return name

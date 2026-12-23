@@ -75,6 +75,38 @@ def test_resume_restores_best_after_interrupted_publication(make_config, monkeyp
     assert load_checkpoint(resumed["last_checkpoint"])["epoch"] == 2
 
 
+@pytest.mark.parametrize("relocation", ["legacy", "flattened"])
+def test_checkpoints_find_relocated_prepared_split(make_config, relocation):
+    config = make_config()
+    config["training"]["epochs"] = 1
+    flat = Path(config["dataset"]["path"])
+    original = flat
+    if relocation == "flattened":
+        original = flat.parent / "variants" / flat.name
+        original.parent.mkdir()
+        flat.rename(original)
+        config["dataset"]["path"] = str(original)
+
+    result = run_training(config)
+    config["checkpoint"] = result["last_checkpoint"]
+    checkpoint = load_checkpoint(config["checkpoint"])
+    moved = flat.with_name(f"{flat.name}_legacy") if relocation == "legacy" else flat
+    original.rename(moved)
+    if relocation == "legacy":
+        replacement = prepare(config["dataset"], config["preparation"] | {"min_rating": None})
+        assert replacement["fingerprint"] != checkpoint["dataset_fingerprint"]
+
+    evaluated = evaluate_checkpoint(config)
+    assert evaluated["dataset"]["fingerprint"] == checkpoint["dataset_fingerprint"]
+    assert read_json(config["output"]["path"])["config"]["dataset"]["path"] == str(moved)
+    assert config["dataset"]["path"] == str(original)
+    config["training"]["epochs"] = 2
+    resumed = run_training(config, "resume")
+    saved = load_checkpoint(resumed["last_checkpoint"])
+    assert saved["config"]["dataset"]["path"] == str(moved)
+    assert saved["dataset_fingerprint"] == checkpoint["dataset_fingerprint"]
+
+
 @pytest.mark.parametrize("strategy", ["global_temporal", "leave_one_out"])
 def test_train_evaluate_finetune_and_refit(make_config, strategy, tmp_path):
     cfg = make_config()

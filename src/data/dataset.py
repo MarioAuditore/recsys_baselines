@@ -53,17 +53,17 @@ class PreparedDataset:
             raise ValueError("fit_split must be train or train_val")
         if max_seq_length is not None and max_seq_length < 2:
             raise ValueError("max_seq_length must be >= 2 or null")
-        parts = [self.split("train")]
+        full = self.split("train")
         if fit_split == "train_val":
-            parts.append(self.split("val"))
+            parts = [full, self.split("val")]
             if self.metadata.get("split_strategy") == "leave_one_out":
                 # The validation event can share a timestamp with training events.
                 parts = [part.assign(_validation=index == 1) for index, part in enumerate(parts)]
-        full = (
-            pd.concat(parts)
-            .sort_values(["user_id", "timestamp"], kind="stable")
-            .reset_index(drop=True)
-        )
+            full = (
+                pd.concat(parts)
+                .sort_values(["user_id", "timestamp"], kind="stable")
+                .reset_index(drop=True)
+            )
         events = (
             full
             if max_seq_length is None
@@ -93,6 +93,12 @@ class PreparedDataset:
 
 @dataclass
 class History:
+    """Use `events` for model fitting and popularity after applying the history limit.
+
+    Keep the untruncated fit interactions in `full` for seen-item filtering.
+    Train-only histories share `full` with the cached training split.
+    """
+
     events: pd.DataFrame
     full: pd.DataFrame
     n_users: int
@@ -140,15 +146,19 @@ class History:
 
     @property
     def seen(self):
+        """Index all fit interactions, including items outside the model's sequence."""
         if self._seen is None:
             self._seen = {
                 int(u): set(rows.item_id) for u, rows in self.full.groupby("user_id", sort=False)
             }
         return self._seen
 
-    def padded(self, users, length=None):
+    def padded(self, users, length=None, *, max_length=None):
+        """Pad to the batch's longest sequence or a requested length, subject to the cap."""
         sequences = [self.sequence(int(user)) for user in users]
-        length = length or max(map(len, sequences))
+        length = length or max(map(len, sequences), default=max_length or 0)
+        if max_length is not None:
+            length = min(length, max_length)
         result = np.full((len(users), length), self.n_items, dtype=np.int64)
         # Right padding avoids fully masked attention rows before the first real event.
         for row, seq in enumerate(sequences):

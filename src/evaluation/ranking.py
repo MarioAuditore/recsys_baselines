@@ -4,6 +4,32 @@ import numpy as np
 import torch
 
 
+def _select_topk(ids, scores, width):
+    """Keep the best candidates under score-descending, ID-ascending order."""
+    cutoff = scores.shape[1] - width
+    # Full sorting is cheap when each score row is constant, and avoids repairing every tie.
+    if cutoff > 0 and not np.all(scores == scores[:, :1]):
+        # Partition on both sides of the cutoff to detect ties crossing the boundary.
+        partition = np.argpartition(scores, (cutoff - 1, cutoff), axis=1)
+        selected = partition[:, cutoff:]
+        rows = np.arange(len(scores))
+        boundary = scores[rows, partition[:, cutoff]]
+        tied_rows = np.flatnonzero(boundary == scores[rows, partition[:, cutoff - 1]])
+        for row in tied_rows:
+            row_scores = scores[row]
+            above = selected[row, row_scores[selected[row]] > boundary[row]]
+            tied = np.flatnonzero(row_scores == boundary[row])
+            remaining = width - len(above)
+            lowest_ids = np.argpartition(ids[row, tied], remaining - 1)[:remaining]
+            selected[row, : len(above)] = above
+            selected[row, len(above) :] = tied[lowest_ids]
+        ids = np.take_along_axis(ids, selected, axis=1)
+        scores = np.take_along_axis(scores, selected, axis=1)
+
+    order = np.lexsort((ids, -scores), axis=1)[:, :width]
+    return np.take_along_axis(ids, order, axis=1), np.take_along_axis(scores, order, axis=1)
+
+
 def exact_topk(
     model, history, users, k, user_batch_size=128, item_block_size=4096, filter_seen=False
 ):
@@ -40,9 +66,7 @@ def exact_topk(
                         ] = -np.inf
                 ids = np.concatenate([best_ids, np.broadcast_to(candidates, values.shape)], axis=1)
                 scores = np.concatenate([best_scores, values], axis=1)
-                order = np.lexsort((ids, -scores), axis=1)[:, :width]
-                best_ids = np.take_along_axis(ids, order, axis=1)
-                best_scores = np.take_along_axis(scores, order, axis=1)
+                best_ids, best_scores = _select_topk(ids, scores, width)
             best_ids[~np.isfinite(best_scores)] = -1
             ranked[start : start + len(batch_users)] = best_ids
     return ranked

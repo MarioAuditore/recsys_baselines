@@ -1,11 +1,11 @@
 # @package tuning
 sampler: tpe
-parallel_mode: false
+parallel_mode: true
 enqueue_default: true
-trials: 20
+trials: 1000
 timeout: null
 study_name: null
 storage: sqlite:///outputs/optuna.db
 pruning: true
-warmup_epochs: 3
+warmup_epochs: 100
 space: {}

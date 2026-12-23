@@ -16,8 +16,8 @@ output:
   overwrite: false
 preparation:
   split_strategy: global_temporal
-  min_rating: 4
-  listen_threshold: 50
+  min_rating: null
+  listen_threshold: null
   listen_operator: gt
   ratios:
   - 0.8

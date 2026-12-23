@@ -23,6 +23,7 @@ def _cli(action, *arguments, env=None):
         timeout=90,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -34,6 +35,11 @@ def _cli(action, *arguments, env=None):
         ("amazon_sports", 50),
         ("yambda50m_listens", 100),
         ("yambda50m_likes", 100),
+        ("ml1m_filter", 100),
+        ("amazon_beauty_filter", 50),
+        ("amazon_clothing_filter", 50),
+        ("amazon_sports_filter", 50),
+        ("yambda_50m_listens_filter", 100),
     ],
 )
 def test_every_experiment_composes(dataset, max_seq_length):
@@ -64,6 +70,7 @@ def test_every_experiment_composes(dataset, max_seq_length):
             assert search["max_seq_length"] == max_seq_length
             assert search["training"] == cfg["training"]
             assert search["tuning"]["sampler"] == "tpe" and search["tuning"]["space"]
+            assert search["tuning"]["parallel_mode"] is True
             if model in {"sasrec", "sasrec_sce"}:
                 assert cfg["training"]["batch_size"] == 128
                 assert search["tuning"]["enqueue_default"]
@@ -96,6 +103,54 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     assert sce["model"]["loss"]["n_buckets"] > 0
 
 
+@pytest.mark.parametrize(
+    ("base", "variant", "thresholds"),
+    [
+        ("ml1m", "ml1m_filter", (4, None)),
+        ("amazon_beauty", "amazon_beauty_filter", (4, None)),
+        ("amazon_clothing", "amazon_clothing_filter", (4, None)),
+        ("amazon_sports", "amazon_sports_filter", (4, None)),
+        ("yambda50m_listens", "yambda_50m_listens_filter", (None, 50)),
+    ],
+)
+def test_filtered_presets_share_raw_inputs(base, variant, thresholds):
+    base_config = compose(config_name=f"{base}.dataset")
+    filtered = compose(config_name=f"{variant}.dataset")
+    assert filtered["dataset"]["name"] == variant
+    assert filtered["dataset"]["input_path"] == base_config["dataset"]["input_path"]
+    assert filtered["dataset"]["path"] == f"data/global_temporal_split/{variant}"
+    assert base_config["dataset"]["path"] == f"data/global_temporal_split/{base}"
+    for key, threshold in zip(("min_rating", "listen_threshold"), thresholds, strict=True):
+        assert base_config["preparation"][key] is None
+        assert filtered["preparation"][key] == threshold
+    training = compose(config_name=f"{variant}.sasrec")
+    tuning = compose(config_name=f"{variant}.tuning.sasrec")
+    assert training["dataset"] == tuning["dataset"] == filtered["dataset"]
+    assert training["model"] == tuning["model"]
+    assert tuning["tuning"]["space"]
+    assert variant in training["run_name"]
+
+
+@pytest.mark.parametrize("cutoff", [None, 5])
+def test_filtered_preset_cli_accepts_config_dir_with_equals(tmp_path, cutoff):
+    config_dir = tmp_path / "experiment=review"
+    config_dir.mkdir()
+    overrides = [] if cutoff is None else [f"preparation.min_rating={cutoff}"]
+    stdout = _cli(
+        "prepare",
+        "--config-name=ml1m_filter.dataset",
+        "--config-dir",
+        str(config_dir),
+        *overrides,
+        "--cfg",
+        "job",
+        "--resolve",
+    )
+    resolved = OmegaConf.create(stdout)
+    assert resolved.dataset.name == "ml1m_filter"
+    assert resolved.preparation.min_rating == (4 if cutoff is None else cutoff)
+
+
 def test_optuna_resume_and_export(make_config, tmp_path):
     cfg = make_config()
     cfg["training"]["epochs"] = 1
@@ -116,6 +171,7 @@ def test_optuna_resume_and_export(make_config, tmp_path):
     }
     cfg["tuning"].update(
         trials=1,
+        parallel_mode=False,
         study_name="test_study",
         storage=f"sqlite:///{tmp_path}/study.db",
         pruning=False,
@@ -144,7 +200,7 @@ def test_optuna_resume_and_export(make_config, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Parallel mode uses POSIX file locking")
-def test_parallel_tpe_cli_shares_trials_and_exports(prepared, tmp_path):
+def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path):
     dataset, _ = prepared
     arguments = [
         "-cn",
@@ -156,9 +212,13 @@ def test_parallel_tpe_cli_shares_trials_and_exports(prepared, tmp_path):
         "training.batch_size=128",
         "training.epochs=1",
         "training.max_batches=1",
-        "tuning.parallel_mode=true",
         "tuning.study_name=shared",
     ]
+    output = tmp_path / "tuning/parallel/shared"
+    _cli("tune", *arguments, "tuning.trials=1")
+    assert (output / "study.journal").is_file()
+    first = json.loads((output / "study.json").read_text())
+    assert [trial["number"] for trial in first["trials"]] == [0]
     command = [sys.executable, "-m", "src.tune", *arguments, "tuning.trials=2"]
     workers = [
         subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -174,19 +234,15 @@ def test_parallel_tpe_cli_shares_trials_and_exports(prepared, tmp_path):
                 worker.kill()
                 worker.communicate()
 
-    output = tmp_path / "tuning/parallel/shared"
-    assert (output / "study.journal").is_file()
     summary = json.loads((output / "study.json").read_text())
-    assert [trial["number"] for trial in summary["trials"]] == [0, 1, 2, 3]
+    assert [trial["number"] for trial in summary["trials"]] == [0, 1, 2, 3, 4]
+    assert summary["trials"][0] == first["trials"][0]
     assert all(trial["state"] == "COMPLETE" for trial in summary["trials"])
     starting = summary["trials"][0]["params"]
     assert starting["model.embedding_dim"] == 32
     assert starting["training.batch_size"] == 128
     assert all(trial["params"] != starting for trial in summary["trials"][1:])
 
-    _cli("tune", *arguments, "tuning.trials=1")
-    summary = json.loads((output / "study.json").read_text())
-    assert len(summary["trials"]) == 5
     best = OmegaConf.load(output / "best.yaml")
     for key, value in summary["best_params"].items():
         assert OmegaConf.select(best, key) == value
@@ -200,7 +256,6 @@ def test_tpe_skips_starting_config_outside_search_space(make_config):
     cfg = make_config("itemknn")
     cfg["tuning"].update(
         trials=1,
-        storage=None,
         space={"model.neighbors": {"type": "categorical", "choices": [1]}},
     )
     with pytest.warns(UserWarning, match=r"outside the search space: model\.neighbors"):
@@ -263,7 +318,7 @@ def test_independent_cli_checkpoint_modes(prepared, tmp_path):
 def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path):
     dataset, _ = prepared
     study_output = tmp_path / "search"
-    study_path = study_output / "tuning/sasrec_grid"
+    study_path = study_output / "tuning/parallel/sasrec_grid"
 
     _cli(
         "tune",
@@ -276,7 +331,6 @@ def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path):
         "model.embedding_dim=8",
         "model.heads=2",
         "tuning.study_name=sasrec_grid",
-        "tuning.storage=null",
     )
     index = json.loads((study_path / "study.json").read_text())
     assert len(index["trials"]) == 4
@@ -311,6 +365,7 @@ def test_grid_search_visits_configured_values(make_config, tmp_path):
     cfg["tuning"].update(
         sampler="grid",
         trials=2,
+        parallel_mode=False,
         storage=f"sqlite:///{tmp_path}/grid.db",
         pruning=False,
         space={"model.neighbors": {"type": "categorical", "choices": [1, 2]}},

@@ -3,10 +3,12 @@
 import numpy as np
 from scipy import sparse
 
+from src.errors import InvalidHyperparameters
+
 
 def item_neighbors(matrix, neighbors, block_size=128, mode="cosine", shrinkage=0.0, diagonal=False):
     if neighbors < 1 or block_size < 1:
-        raise ValueError("neighbors and block_size must be positive")
+        raise InvalidHyperparameters("neighbors and block_size must be positive")
     n_items = matrix.shape[1]
     k = min(neighbors, n_items)
     indices = np.zeros((n_items, k), dtype=np.int64)

@@ -30,6 +30,7 @@ def prepared(tmp_path):
     cfg = compose(config_name="csv.dataset")
     cfg["dataset"].update(name="fixture", input_path=str(raw), path=str(tmp_path / "prepared"))
     cfg["preparation"]["boundaries"] = [80, 100]
+    cfg["preparation"]["min_rating"] = 4
     prepare(cfg["dataset"], cfg["preparation"])
     return PreparedDataset(cfg["dataset"]["path"]), cfg
 

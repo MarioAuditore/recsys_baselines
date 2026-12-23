@@ -15,6 +15,7 @@ from optuna.storages.journal import JournalFileBackend
 
 from src.artifacts import atomic_path, fingerprint, write_json
 from src.data import PreparedDataset
+from src.errors import InvalidHyperparameters
 from src.training import run_training
 
 
@@ -135,9 +136,6 @@ def _export_study(study, output, config, identity, search, parallel):
             OmegaConf.save(OmegaConf.create(best), temporary)
         best_config = str(path.resolve())
         best_value, best_params = best_trial.value, best_trial.params
-    elif not parallel:
-        raise ValueError("Study has no completed trials")
-
     summary = {
         "study": study.study_name,
         "identity": identity,
@@ -147,7 +145,7 @@ def _export_study(study, output, config, identity, search, parallel):
         "trials": records,
     }
     write_json(output / "study.json", summary, overwrite=True)
-    if not completed and all(trial.state.is_finished() for trial in trials):
+    if not completed and (not parallel or all(trial.state.is_finished() for trial in trials)):
         raise ValueError("Study has no completed trials")
     return summary
 
@@ -160,7 +158,7 @@ def tune(config):
     ):
         raise ValueError("Tuning requires train-only fit and independent validation")
     options = config.get("tuning", {})
-    parallel = options.get("parallel_mode", False)
+    parallel = options.get("parallel_mode", True)
     space = options.get("space")
     if not space:
         raise ValueError(
@@ -202,6 +200,9 @@ def tune(config):
     else:
         raise ValueError("sampler must be grid or tpe")
     dataset = PreparedDataset(config["dataset"]["path"])
+    history = dataset.history(config["fit_split"], config["max_seq_length"], config["min_history"])
+    # Check and cache validation data before any trial can run or fail.
+    dataset.split("val")
     identity = fingerprint(
         {
             "dataset": dataset.metadata["fingerprint"],
@@ -258,6 +259,8 @@ def tune(config):
     else:
         output.mkdir(parents=True, exist_ok=True)
 
+    trial_errors = (InvalidHyperparameters, RuntimeError, FloatingPointError)
+
     def objective(trial):
         cfg = OmegaConf.create(config)
         for key, spec in search.items():
@@ -283,8 +286,10 @@ def tune(config):
                 raise optuna.TrialPruned()
 
         try:
-            summary = run_training(trial_config, epoch_callback=on_epoch)
-        except (RuntimeError, FloatingPointError) as error:
+            summary = run_training(
+                trial_config, epoch_callback=on_epoch, prepared_data=(dataset, history)
+            )
+        except trial_errors as error:
             trial.set_user_attr("failure", str(error))
             raise
         return summary["best_value"]
@@ -294,7 +299,7 @@ def tune(config):
             objective,
             n_trials=options["trials"],
             timeout=options["timeout"],
-            catch=(RuntimeError, FloatingPointError),
+            catch=trial_errors,
         )
     with _study_lock(output, parallel):
         return _export_study(study, output, config, identity, search, parallel)

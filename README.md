@@ -88,7 +88,31 @@ python -m src.prepare -cn ml1m.dataset
 
 The downloader records the raw file's checksum. Preparation writes `train.csv`, `val.csv`, `test.csv`, ID mappings, and `metadata.json` under `dataset.path`. Reuse an existing prepared split by passing its path to training. Give a new preparation recipe its own `dataset.path`.
 
-The Amazon presets download the publisher's unsplit 5-core ratings to `data/raw/<dataset>/5core/` and prepare them under `data/global_temporal_split/<dataset>_5core/`. The publisher applies 5-core filtering before the project filters ratings and splits the events. The resulting training split can contain users or items with fewer than five events. [Amazon Reviews 2023 5-core files](https://amazon-reviews-2023.github.io/data_processing/5core.html#before-data-splitting)
+The Amazon presets download the publisher's unsplit 5-core ratings to `data/raw/<dataset>/5core/`. Preparation keeps every rating in that source by default. The publisher applies 5-core filtering to the source as a whole, so the resulting training split can contain users or items with fewer than five events. [Amazon Reviews 2023 5-core files](https://amazon-reviews-2023.github.io/data_processing/5core.html#before-data-splitting)
+
+### Choose whether to filter ratings or listens
+
+Default presets keep all rating values and all play durations from their raw sources. Use a `_filter` preset to apply an engagement cutoff before splitting.
+
+| Filtered preset prefix | Events kept |
+| --- | --- |
+| `ml1m_filter` | Ratings of 4 and above |
+| `amazon_beauty_filter`, `amazon_clothing_filter`, `amazon_sports_filter` | Ratings of 4 and above within the source's 5-core data |
+| `yambda_50m_listens_filter` | Listens with strictly more than 50% played |
+
+Each filtered dataset has its own folder under `configs/datasets/` with training presets and Optuna search spaces. Its download command uses the same raw file as the corresponding unfiltered dataset. If you already have that file, run preparation directly.
+
+```bash
+python -m src.prepare -cn ml1m.dataset
+python -m src.prepare -cn ml1m_filter.dataset
+
+python -m src.train -cn ml1m_filter.sasrec
+python -m src.tune -cn ml1m_filter.tuning.sasrec
+```
+
+The presets prepare splits under `data/global_temporal_split/<dataset-name>/`. For example, MovieLens uses `ml1m/` and `ml1m_filter/` side by side. If `ml1m/` still contains the original filtered split, move it to `ml1m_legacy/` before preparing the unfiltered version. Checkpoint commands look up the relocated split by its saved fingerprint. On this layout, checkpoints saved with paths under the former `variants/` subdirectory also resolve to the matching split. If a previous run already uses the default checkpoint directory, set a new `run_name` when training on the new split.
+
+Select custom cutoffs with `preparation.min_rating=5` or `preparation.listen_threshold=75`. Set `preparation.listen_operator=ge` to include events exactly at the duration cutoff. Use `dataset.path` to give a custom recipe its own split directory, and use that path when training or tuning on it. The full preparation options are in [the base config](configs/base.yaml).
 
 ### Download another Amazon category
 
@@ -101,9 +125,9 @@ python -m src.prepare -cn amazon_beauty.dataset \
   dataset.category=Books dataset.name=amazon_books
 ```
 
-The example prepares `data/global_temporal_split/amazon_books_5core/`. See the [publisher's 5-core category names](https://amazon-reviews-2023.github.io/data_processing/5core.html#statistics).
+The example prepares `data/global_temporal_split/amazon_books/`. See the [publisher's 5-core category names](https://amazon-reviews-2023.github.io/data_processing/5core.html#statistics).
 
-### Change the preparation budget or filters
+### Change the preparation budget or sample users
 
 The default RAM budget for DuckDB's buffer manager is **2 GB**. DuckDB can spill temporary data to disk, and total process memory can exceed the buffer budget. Use `preparation.memory_limit` to adjust it. [DuckDB memory limit](https://duckdb.org/docs/stable/configuration/pragmas#memory-limit)
 
@@ -112,13 +136,7 @@ python -m src.download -cn amazon_beauty.dataset
 python -m src.prepare -cn amazon_beauty.dataset preparation.memory_limit=8GB
 ```
 
-| Setting | Default | Example override |
-| --- | --- | --- |
-| `preparation.min_rating` | Keep ratings of 4 and above | `preparation.min_rating=null` keeps all ratings |
-| `preparation.listen_threshold` | Keep Yambda listens with more than 50% played | `preparation.listen_operator=ge` includes the threshold itself |
-| `preparation.sample_users` | Use all eligible users | `preparation.sample_users=512` takes a deterministic sample for a smoke run |
-
-Set `preparation.listen_threshold=null` to keep all listens. The full preparation options are in [the base config](configs/base.yaml).
+Use `preparation.sample_users=512` for a deterministic sample in a smoke run. Preparation uses all eligible users by default.
 
 ### Choose the split
 
@@ -144,10 +162,10 @@ To use fixed cutoffs, pass two millisecond timestamps, such as `'preparation.bou
 ```bash
 python -m src.prepare -cn ml1m.dataset \
   preparation.split_strategy=leave_one_out \
-  dataset.path=data/leave_one_out/ml1m
+  dataset.path=data/leave_one_out/ml1m_unfiltered
 
 python -m src.train -cn ml1m.sasrec \
-  dataset.path=data/leave_one_out/ml1m \
+  dataset.path=data/leave_one_out/ml1m_unfiltered \
   run_name=sasrec_ml1m_loo_seed42
 ```
 
@@ -160,7 +178,7 @@ Start with `src.prepare` when you have a local CSV. The [generic preset](configs
 ```bash
 python -m src.prepare -cn datasets.dataset dataset.name=my_dataset \
   dataset.input_path=/absolute/path/to/events.csv \
-  dataset.timestamp_scale=1000 preparation.min_rating=null
+  dataset.timestamp_scale=1000
 
 python -m src.train -cn datasets.dataset dataset.name=my_dataset model=sasrec
 ```
@@ -286,7 +304,7 @@ python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
   tuning.study_name=ml1m_sasrec_tpe output.dir=outputs/ml1m_sasrec_search
 ```
 
-TPE uses past trial scores to propose new hyperparameters after its startup trials. The default budget is 20 trials with median pruning. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
+TPE uses past trial scores to propose new hyperparameters after its startup trials. The default budget is 1,000 trials per worker, with a 100-epoch warm-up for median pruning. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
 
 ### Change the search space or run a grid
 
@@ -310,31 +328,31 @@ Grid presets use categorical choices for every search parameter. Random and Most
 
 ### Run trials in parallel
 
-Set `tuning.parallel_mode=true` to share a study across processes on the same Linux or macOS machine. Launch each worker in a separate terminal or job with the same preset, dataset, study name, and output directory. With two CUDA GPUs, give each worker a GPU using `CUDA_VISIBLE_DEVICES`.
+Parallel mode is on by default and uses a persistent journal on Linux and macOS. Start with one worker and add more by launching the same search in separate terminals or jobs on the same machine. Each worker uses the same preset, dataset, study name, and output directory. With two CUDA GPUs, give each worker a GPU using `CUDA_VISIBLE_DEVICES`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
-  tuning.parallel_mode=true tuning.trials=10 \
+  tuning.trials=10 \
   tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
 
 CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
-  tuning.parallel_mode=true tuning.trials=10 \
+  tuning.trials=10 \
   tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
 ```
 
-The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. Parallel TPE workers use independent sampling and account for trials that are still running. In parallel grid searches, Optuna can evaluate a combination more than once. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization) · [GridSampler behavior](https://optuna.readthedocs.io/en/v4.9.0/reference/samplers/generated/optuna.samplers.GridSampler.html)
+The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. In parallel grid searches, Optuna can evaluate a combination more than once. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization) · [GridSampler behavior](https://optuna.readthedocs.io/en/v4.9.0/reference/samplers/generated/optuna.samplers.GridSampler.html)
 
 The shared journal and combined exports live in `<output.dir>/tuning/parallel/<study_name>/`. The output directory selects storage for parallel workers. The `tuning.storage` setting applies to serial runs. Continue the study by repeating the worker commands with the same settings. After all workers finish, open `best.yaml`, `study.json`, or `trials.csv` in that directory.
 
 ### Resume a study and use the winner
 
-Run the same command with the same study name, storage, and settings to continue a study. `tuning.trials` is the number of trials available to that invocation. Serial storage defaults to `sqlite:///outputs/optuna.db`. Use a distinct study name and output directory for a new experiment, or `tuning.storage=null` for an in-memory serial study.
+Repeat the worker command with the same study name, output directory, and experiment settings to continue the search. `tuning.trials` sets how many trials that invocation can add. For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. Serial storage defaults to `sqlite:///outputs/optuna.db`. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
 
-Serial studies write checkpoints by trial, `trials.csv`, `study.json`, and `best.yaml` under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` directly.
+Serial studies store trial artifacts under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` from the default journal-based search.
 
 ```bash
 python -m src.train \
-  --config-path "$PWD/outputs/ml1m_sasrec_search/tuning/ml1m_sasrec_tpe" \
+  --config-path "$PWD/outputs/ml1m_sasrec_search/tuning/parallel/ml1m_sasrec_tpe" \
   --config-name best seed=43 run_name=sasrec_ml1m_tuned_seed43 \
   output.dir=outputs/sasrec_ml1m_tuned_seed43
 

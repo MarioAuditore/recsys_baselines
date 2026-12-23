@@ -1,8 +1,10 @@
 import csv
+import json
 from pathlib import Path
 
 import pytest
 
+from src.data import PreparedDataset
 from src.tuning import tune
 
 
@@ -11,6 +13,7 @@ def test_trial_index_links_to_trials_across_output_directories(make_config, tmp_
     config["tuning"].update(
         sampler="grid",
         trials=1,
+        parallel_mode=False,
         storage=f"sqlite:///{tmp_path}/study.db",
         pruning=False,
         space={"model.neighbors": {"type": "categorical", "choices": [1, 2]}},
@@ -44,6 +47,7 @@ def test_repeated_in_memory_study_preserves_previous_run(make_config):
     config["tuning"].update(
         sampler="grid",
         trials=1,
+        parallel_mode=False,
         study_name="repeated",
         storage=None,
         pruning=False,
@@ -66,12 +70,13 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
     config = make_config("itemknn")
     config["tuning"].update(
         trials=1,
+        parallel_mode=False,
         study_name="failed",
         storage=None,
         space={"model.neighbors": {"type": "categorical", "choices": [1]}},
     )
 
-    def fail_training(config, epoch_callback=None):
+    def fail_training(config, epoch_callback=None, *, prepared_data=None):
         raise RuntimeError("test failure before writing artifacts")
 
     monkeypatch.setattr("src.tuning.run_training", fail_training)
@@ -79,6 +84,8 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
         tune(config)
 
     index = Path(config["output"]["dir"]) / "tuning/failed/trials.csv"
+    saved = json.loads(index.with_name("study.json").read_text())
+    assert saved["trials"][0]["failure"] == "test failure before writing artifacts"
     with index.open(newline="") as stream:
         assert list(csv.DictReader(stream)) == [
             {
@@ -90,3 +97,43 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
                 "model.neighbors": "1",
             }
         ]
+
+
+def test_grid_keeps_valid_trials_and_builds_history_once(make_config, monkeypatch):
+    config = make_config()
+    config["training"]["epochs"] = 1
+    config["tuning"].update(
+        sampler="grid",
+        trials=3,
+        pruning=False,
+        space={"model.embedding_dim": {"type": "categorical", "choices": [7, 8, 10]}},
+    )
+    original = PreparedDataset.history
+    calls = []
+
+    def build_history(dataset, *options):
+        calls.append(dataset)
+        return original(dataset, *options)
+
+    monkeypatch.setattr(PreparedDataset, "history", build_history)
+    result = tune(config)
+
+    assert len(calls) == 1
+    index = Path(result["best_config"]).with_name("trials.csv")
+    with index.open(newline="") as stream:
+        rows = {int(row["model.embedding_dim"]): row for row in csv.DictReader(stream)}
+    assert rows[7]["state"] == "FAIL"
+    assert rows[7]["failure"] == "embedding_dim must be divisible by heads"
+    assert rows[8]["state"] == rows[10]["state"] == "COMPLETE"
+
+
+def test_missing_validation_data_aborts_before_tuning_trials(make_config):
+    config = make_config()
+    config["tuning"].update(
+        sampler="grid",
+        space={"model.embedding_dim": {"type": "categorical", "choices": [7, 8]}},
+    )
+    Path(config["dataset"]["path"], "val.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="val.csv"):
+        tune(config)
+    assert not Path(config["output"]["dir"]).exists()

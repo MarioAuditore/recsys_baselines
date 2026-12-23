@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.sparse.linalg import svds
 
+from src.errors import InvalidHyperparameters
 from src.models.neighbors import item_neighbors, neighbor_matrix
 
 
@@ -54,7 +55,7 @@ class PureSVD(Baseline):
         matrix = history.matrix
         rank = self.config["rank"]
         if not 0 < rank < min(matrix.shape):
-            raise ValueError(f"SVD rank must be < min(matrix.shape)={min(matrix.shape)}")
+            raise InvalidHyperparameters(f"SVD rank must be in [1, {min(matrix.shape)})")
         u, s, vt = svds(
             matrix, k=rank, which="LM", random_state=self.seed, tol=self.config["tolerance"]
         )

@@ -1,11 +1,12 @@
 """Checkpoints are trusted local artifacts, not a format for untrusted downloads."""
 
 import random
+from pathlib import Path
 
 import numpy as np
 import torch
 
-from src.artifacts import atomic_path
+from src.artifacts import atomic_path, read_json
 
 
 def seed_everything(seed):
@@ -46,3 +47,21 @@ def save_checkpoint(path, payload):
 
 def load_checkpoint(path):
     return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def checkpoint_dataset_path(configured_path, checkpoint):
+    """Find a relocated split when a checkpoint still uses its old path."""
+    path = Path(configured_path)
+    if path != Path(checkpoint["config"]["dataset"]["path"]):
+        return configured_path
+
+    flat = path.parent.parent / path.name if path.parent.name == "variants" else path
+    legacy = flat.with_name(f"{flat.name}_legacy")
+    for candidate in dict.fromkeys((path, flat, legacy)):
+        try:
+            metadata = read_json(candidate / "metadata.json")
+        except FileNotFoundError:
+            continue
+        if metadata["fingerprint"] == checkpoint["dataset_fingerprint"]:
+            return str(candidate)
+    return configured_path

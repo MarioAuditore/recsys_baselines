@@ -10,7 +10,7 @@ from src.data import PreparedDataset
 from src.evaluation import evaluate_model
 from src.models import build_model
 from src.models.baselines import Baseline
-from src.training.checkpoints import load_checkpoint, seed_everything
+from src.training.checkpoints import checkpoint_dataset_path, load_checkpoint, seed_everything
 from src.training.runtime import configure_device
 
 
@@ -57,7 +57,7 @@ def _result_record(config, dataset, history, checkpoint, model, result):
             key: dataset.metadata[key] for key in ["name", "fingerprint", "mapping_fingerprint"]
         },
         "fit_fingerprint": history.fingerprint,
-        "config": config,
+        "config": config | {"dataset": config["dataset"] | {"path": str(dataset.path)}},
         "environment": _environment(device),
         **result,
     }
@@ -67,7 +67,7 @@ def evaluate_checkpoint(config):
     """Reconstruct a saved model and evaluate the split requested in config."""
     device = configure_device(config["runtime"])
     checkpoint = load_checkpoint(config["checkpoint"])
-    dataset = PreparedDataset(config["dataset"]["path"])
+    dataset = PreparedDataset(checkpoint_dataset_path(config["dataset"]["path"], checkpoint))
     history = dataset.history(config["fit_split"], config["max_seq_length"], config["min_history"])
     if (
         checkpoint["mapping_fingerprint"] != dataset.metadata["mapping_fingerprint"]

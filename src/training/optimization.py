@@ -3,6 +3,8 @@
 import numpy as np
 import torch
 
+from src.errors import InvalidHyperparameters
+
 
 def make_optimizer(model, options):
     """Create the optimizer, scheduler, and gradient scaler for one fit."""
@@ -10,13 +12,15 @@ def make_optimizer(model, options):
         options["optimizer"]
     )
     if optimizer_class is None:
-        raise ValueError("optimizer must be adam or adamw")
+        raise InvalidHyperparameters("optimizer must be adam or adamw")
+    if not (options["learning_rate"] >= 0 and options["weight_decay"] >= 0):
+        raise InvalidHyperparameters("learning_rate and weight_decay must be nonnegative")
     optimizer = optimizer_class(
-        model.parameters(),
-        lr=options["learning_rate"],
-        weight_decay=options["weight_decay"],
+        model.parameters(), lr=options["learning_rate"], weight_decay=options["weight_decay"]
     )
     schedule = options["scheduler"]
+    if schedule["step_size"] < 1:
+        raise InvalidHyperparameters("training.scheduler.step_size must be positive")
     scheduler = torch.optim.lr_scheduler.StepLR(
         optimizer, step_size=schedule["step_size"], gamma=schedule["gamma"]
     )

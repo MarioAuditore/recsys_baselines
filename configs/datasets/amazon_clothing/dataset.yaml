@@ -6,7 +6,7 @@ max_seq_length: 50
 dataset:
   name: amazon_clothing
   source: amazon_5core
-  path: data/global_temporal_split/${dataset.name}_5core
+  path: data/global_temporal_split/${dataset.name}
   input_path: data/raw/${dataset.name}/5core/${dataset.category}.csv.gz
   url: null
   time_origin: unix_utc
