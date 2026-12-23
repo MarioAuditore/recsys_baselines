@@ -301,7 +301,7 @@ Use `-cn <dataset>.tuning.<search>`. Each trial fits on the training split and o
 ```bash
 python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
   training.epochs=30 tuning.trials=20 \
-  tuning.study_name=ml1m_sasrec_tpe output.dir=outputs/ml1m_sasrec_search
+  tuning.study_name=ml1m_sasrec_tpe
 ```
 
 TPE uses past trial scores to propose new hyperparameters after its startup trials. The default budget is 1,000 trials per worker, with a 100-epoch warm-up for median pruning. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
@@ -313,7 +313,7 @@ The [dataset tuning presets](configs/datasets/ml1m/tuning/) define categorical `
 ```bash
 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
   'tuning.space.training.batch_size.choices=[128,512,1024]' \
-  tuning.study_name=ml1m_sasrec_cuda output.dir=outputs/ml1m_sasrec_cuda_search
+  tuning.study_name=ml1m_sasrec_cuda
 ```
 
 To hold a batch size fixed, set `training.batch_size` to that value and use a single search choice with the same value.
@@ -333,26 +333,39 @@ Parallel mode is on by default and uses a persistent journal on Linux and macOS.
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
   tuning.trials=10 \
-  tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
+  tuning.study_name=ml1m_sasrec_parallel
 
 CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
   tuning.trials=10 \
-  tuning.study_name=ml1m_sasrec_parallel output.dir=outputs/ml1m_parallel_search
+  tuning.study_name=ml1m_sasrec_parallel
 ```
 
 The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. In parallel grid searches, Optuna can evaluate a combination more than once. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization) · [GridSampler behavior](https://optuna.readthedocs.io/en/v4.9.0/reference/samplers/generated/optuna.samplers.GridSampler.html)
 
-The shared journal and combined exports live in `<output.dir>/tuning/parallel/<study_name>/`. The output directory selects storage for parallel workers. The `tuning.storage` setting applies to serial runs. Continue the study by repeating the worker commands with the same settings. After all workers finish, open `best.yaml`, `study.json`, or `trials.csv` in that directory.
+Journal-backed studies keep `study.journal`, `trial_<number>/` checkpoints, and the `best.yaml`, `study.json`, and `trials.csv` exports together under `optuna_outputs/<study_name>/`. Workers refresh the exports as they finish. Pass `output.dir` to choose another parent folder for the study. Use a distinct study name for each experiment in that folder, or omit `tuning.study_name` to let the project generate a name.
+
+### Watch live trials in Optuna Dashboard
+
+Open the journal from the study directory. For an HPC run, you can also point the dashboard at a local copy of the journal and refresh that copy while the workers run.
+
+```bash
+cd optuna_outputs/ml1m_sasrec_parallel
+optuna-dashboard ./study.journal --host 127.0.0.1 --port 8080
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). [Optuna Dashboard installation and journal support](https://optuna-dashboard.readthedocs.io/en/stable/getting-started.html#command-line-interface)
 
 ### Resume a study and use the winner
 
-Repeat the worker command with the same study name, output directory, and experiment settings to continue the search. `tuning.trials` sets how many trials that invocation can add. For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. Serial storage defaults to `sqlite:///outputs/optuna.db`. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
+Repeat the worker command with the same study name, output directory, and experiment settings to continue the search. `tuning.trials` sets how many trials that invocation can add. For a journal in the previous layout, set `output.dir` to the parent of the study folder, for example `output.dir=optuna_outputs/<run_name>/tuning/parallel`.
 
-Serial studies store trial artifacts under `<output.dir>/tuning/<study_name>/`. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` from the default journal-based search.
+For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. The current serial default is `sqlite:///optuna_outputs/optuna.db`. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
+
+Serial studies store trial artifacts under `optuna_outputs/<run_name>/tuning/<study_name>/` by default. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` from the default journal-based search.
 
 ```bash
 python -m src.train \
-  --config-path "$PWD/outputs/ml1m_sasrec_search/tuning/parallel/ml1m_sasrec_tpe" \
+  --config-path "$PWD/optuna_outputs/ml1m_sasrec_tpe" \
   --config-name best seed=43 run_name=sasrec_ml1m_tuned_seed43 \
   output.dir=outputs/sasrec_ml1m_tuned_seed43
 

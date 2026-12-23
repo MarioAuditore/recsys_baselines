@@ -6,6 +6,7 @@ __pycache__/
 .DS_Store
 /data/
 /outputs/
+/optuna_outputs/
 /results/
 /reports/
 /dist/

@@ -5,7 +5,7 @@ enqueue_default: true
 trials: 1000
 timeout: null
 study_name: null
-storage: sqlite:///outputs/optuna.db
+storage: sqlite:///optuna_outputs/optuna.db
 pruning: true
 warmup_epochs: 100
 space: {}

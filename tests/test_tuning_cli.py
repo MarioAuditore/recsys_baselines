@@ -200,21 +200,21 @@ def test_optuna_resume_and_export(make_config, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Parallel mode uses POSIX file locking")
-def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path):
+def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, monkeypatch):
     dataset, _ = prepared
+    monkeypatch.chdir(tmp_path)
     arguments = [
         "-cn",
         "ml1m.tuning.sasrec",
         "runtime=cpu_smoke",
         f"dataset.path={dataset.path}",
-        f"output.dir={tmp_path}",
         "model.embedding_dim=32",
         "training.batch_size=128",
         "training.epochs=1",
         "training.max_batches=1",
         "tuning.study_name=shared",
     ]
-    output = tmp_path / "tuning/parallel/shared"
+    output = tmp_path / "optuna_outputs/shared"
     _cli("tune", *arguments, "tuning.trials=1")
     assert (output / "study.journal").is_file()
     first = json.loads((output / "study.json").read_text())
@@ -244,12 +244,23 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path):
     assert all(trial["params"] != starting for trial in summary["trials"][1:])
 
     best = OmegaConf.load(output / "best.yaml")
+    assert best.output.dir == "outputs/sasrec_ml1m_seed42_tuned"
     for key, value in summary["best_params"].items():
         assert OmegaConf.select(best, key) == value
     with (output / "trials.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert [row["number"] for row in rows] == ["0", "1", "2", "3", "4"]
     assert all((output / row["config_path"]).is_file() for row in rows)
+    assert (output / "trial_0/best.pt").is_file()
+
+    incompatible = subprocess.run(
+        [sys.executable, "-m", "src.tune", *arguments, "max_seq_length=8", "tuning.trials=1"],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert incompatible.returncode != 0
+    assert "Existing study belongs to another experiment" in incompatible.stderr
 
 
 def test_tpe_skips_starting_config_outside_search_space(make_config):
@@ -315,10 +326,11 @@ def test_independent_cli_checkpoint_modes(prepared, tmp_path):
     assert list((tmp_path / "report").glob("*.png"))
 
 
-def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path):
+def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path, monkeypatch):
     dataset, _ = prepared
-    study_output = tmp_path / "search"
-    study_path = study_output / "tuning/parallel/sasrec_grid"
+    monkeypatch.chdir(tmp_path)
+    study_output = "outputs/sasrec_ml1m_seed42/tuning/parallel"
+    study_path = tmp_path / study_output / "sasrec_grid"
 
     _cli(
         "tune",
@@ -356,6 +368,7 @@ def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path):
 
 def test_grid_search_visits_configured_values(make_config, tmp_path):
     profile = compose(config_name="ml1m.tuning.sasrec_grid")["tuning"]
+    assert profile["storage"] == "sqlite:///optuna_outputs/optuna.db"
     assert profile["space"] == {
         "training": {"learning_rate": {"type": "categorical", "choices": [0.001, 0.003]}},
         "model": {"dropout": {"type": "categorical", "choices": [0.1, 0.2]}},

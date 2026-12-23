@@ -150,7 +150,7 @@ def _export_study(study, output, config, identity, search, parallel):
     return summary
 
 
-def tune(config):
+def tune(config, *, output_dir=None):
     if (
         config["fit_split"] != "train"
         or config["target_split"] != "all"
@@ -221,14 +221,19 @@ def tune(config):
         options["study_name"]
         or f"{config['model']['name']}_{config['dataset']['name']}_{identity[:16]}"
     )
-    output = Path(config["output"]["dir"]) / "tuning"
-    output = output / "parallel" / name if parallel else output / name
+    output_root = Path(config["output"]["dir"] if output_dir is None else output_dir)
+    default_output = output_dir is None and output_root == Path("outputs") / config["run_name"]
     storage = options["storage"]
     if parallel:
+        output = (Path("optuna_outputs") if default_output else output_root) / name
         output.mkdir(parents=True, exist_ok=True)
         storage = JournalStorage(JournalFileBackend(str(output / "study.journal")))
-    elif storage and storage.startswith("sqlite:///"):
-        Path(storage.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
+    else:
+        if default_output:
+            output_root = Path("optuna_outputs") / config["run_name"]
+        output = output_root / "tuning" / name
+        if storage and storage.startswith("sqlite:///"):
+            Path(storage.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     pruner = (
         optuna.pruners.MedianPruner(n_warmup_steps=options["warmup_epochs"])
         if options["pruning"]
