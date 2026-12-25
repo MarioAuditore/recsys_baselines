@@ -2,12 +2,12 @@
 defaults:
 - /datasets/yambda_50m_listens_filter/puresvd
 - /optuna: tpe
+- /optuna/puresvd_space
 - _self_
 tuning:
   space:
     model:
       rank:
-        type: categorical
         choices:
         - 32
         - 64

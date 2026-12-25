@@ -1,10 +1,6 @@
 # @package _global_
 defaults:
 - dataset
+- /model: random
 - _self_
 - /execution
-model:
-  name: random
-  loss: null
-training:
-  batch_size: 1024

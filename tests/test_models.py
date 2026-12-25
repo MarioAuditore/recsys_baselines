@@ -11,7 +11,7 @@ from src.models.neighbors import item_neighbors
 from src.training import evaluate_checkpoint, run_training
 
 
-@pytest.mark.parametrize("name", ["sasrec", "sasrec_sce", "lightgcn", "ultragcn"])
+@pytest.mark.parametrize("name", ["sasrec", "yambda50m_listens.sasrec", "lightgcn", "ultragcn"])
 def test_neural_losses_and_checkpoint(prepared, make_config, name):
     dataset, _ = prepared
     history = dataset.history("train", 6)
@@ -79,22 +79,27 @@ def test_new_neural_model_supplies_its_own_batches(make_config, monkeypatch):
     assert result["metrics"]["ndcg@3"] is not None
 
 
-@pytest.mark.parametrize("model_length", [4, 100])
-def test_sasrec_eval_pads_to_batch_length_capped_by_model(prepared, make_config, model_length):
+@pytest.mark.parametrize(("model_length", "context_limit"), [(4, 4), (100, 8), (None, 8)])
+def test_sasrec_eval_pads_to_batch_length_capped_by_training(
+    prepared, make_config, model_length, context_limit
+):
     dataset, _ = prepared
     history = dataset.history("train", 100)
-    model = build_model(dataset.history("train", model_length), make_config()["model"])
+    training = dataset.history("train", model_length)
+    model = build_model(training, make_config()["model"])
+    inputs, _ = next(model.training_batches(training, len(training.users)))
+    assert inputs.shape[1] == context_limit
     model.prepare_scoring(history)
     users = history.users[:3]
     longest = max(len(history.sequence(user)) for user in users)
-    sequences = torch.as_tensor(history.padded(users, model.length))
+    sequences = torch.as_tensor(history.padded(users, context_limit))
     lengths = (sequences != model.pad_id).sum(1)
 
     with torch.inference_mode():
         expected = model(sequences)[torch.arange(len(users)), lengths - 1]
         with patch.object(model, "forward", wraps=model.forward) as forward:
             actual = model.encode(users, history)
-        assert forward.call_args.args[0].shape == (len(users), min(longest, model_length))
+        assert forward.call_args.args[0].shape == (len(users), min(longest, context_limit))
     torch.testing.assert_close(actual, expected)
 
 

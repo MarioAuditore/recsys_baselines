@@ -58,6 +58,21 @@ def test_history_shared_truncation_and_refit(prepared):
     assert np.all(hist.matrix.data == 1)
 
 
+def test_sequence_batches_offer_a_full_window_and_align_target_mask(prepared):
+    dataset, _ = prepared
+    history = dataset.history(max_seq_length=3)
+    user = history.users[0]
+    window = dataset.split("train").query("user_id == @user").item_id.to_numpy()[-4:]
+    mask = np.zeros(len(history.events), dtype=bool)
+    mask[history.offsets[user]] = True
+
+    inputs, targets = next(sequence_batches(history, len(history.users), "cpu", target_mask=mask))
+    row, col = (targets != history.n_items).nonzero(as_tuple=True)
+    assert col.tolist() == [0]
+    np.testing.assert_array_equal(inputs[row].numpy()[0], window[:-1])
+    assert targets[row, col].tolist() == [window[1]]
+
+
 def test_checksum_catches_modified_data(prepared):
     dataset, _ = prepared
     with (dataset.path / "train.csv").open("a") as stream:

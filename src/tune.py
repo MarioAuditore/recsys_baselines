@@ -1,5 +1,7 @@
 """Run an Optuna study with python -m src.tune."""
 
+import signal
+
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
@@ -18,5 +20,17 @@ def main(config: DictConfig) -> None:
     print(tune(OmegaConf.to_container(config, resolve=True), output_dir=output_dir))
 
 
+class _TerminationRequested(KeyboardInterrupt):
+    """Let Optuna finalize a trial interrupted by SIGTERM."""
+
+
+def _interrupt_on_sigterm(signum, frame):
+    raise _TerminationRequested("Received SIGTERM")
+
+
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+    try:
+        main()
+    except _TerminationRequested:
+        raise SystemExit(128 + signal.SIGTERM) from None

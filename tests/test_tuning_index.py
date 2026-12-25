@@ -2,6 +2,7 @@ import csv
 import json
 from pathlib import Path
 
+import optuna
 import pytest
 
 from src.data import PreparedDataset
@@ -15,7 +16,6 @@ def test_trial_index_links_to_trials_across_output_directories(make_config, tmp_
         trials=1,
         parallel_mode=False,
         storage=f"sqlite:///{tmp_path}/study.db",
-        pruning=False,
         space={"model.neighbors": {"type": "categorical", "choices": [1, 2]}},
     )
 
@@ -50,7 +50,6 @@ def test_repeated_in_memory_study_preserves_previous_run(make_config):
         parallel_mode=False,
         study_name="repeated",
         storage=None,
-        pruning=False,
         space={"model.neighbors": {"type": "categorical", "choices": [1]}},
     )
 
@@ -105,7 +104,6 @@ def test_grid_keeps_valid_trials_and_builds_history_once(make_config, monkeypatc
     config["tuning"].update(
         sampler="grid",
         trials=3,
-        pruning=False,
         space={"model.embedding_dim": {"type": "categorical", "choices": [7, 8, 10]}},
     )
     original = PreparedDataset.history
@@ -125,6 +123,33 @@ def test_grid_keeps_valid_trials_and_builds_history_once(make_config, monkeypatc
     assert rows[7]["state"] == "FAIL"
     assert rows[7]["failure"] == "embedding_dim must be divisible by heads"
     assert rows[8]["state"] == rows[10]["state"] == "COMPLETE"
+
+
+def test_tuning_uses_training_patience_and_reports_validation(make_config, monkeypatch, tmp_path):
+    config = make_config()
+    config["training"].update(epochs=5, patience=1)
+    config["tuning"].update(
+        trials=1,
+        parallel_mode=False,
+        study_name="patience",
+        storage=f"sqlite:///{tmp_path}/study.db",
+        space={"model.embedding_dim": {"type": "categorical", "choices": [8]}},
+    )
+
+    def constant_validation(model, dataset, history, evaluation):
+        return {"metrics": {evaluation["selection_metric"]: 0.5}}, 0.5
+
+    def unexpected_prune(trial):
+        pytest.fail("Only the training loop should decide when training stops")
+
+    monkeypatch.setattr("src.training.runner._validate_epoch", constant_validation)
+    monkeypatch.setattr(optuna.trial.Trial, "should_prune", unexpected_prune)
+
+    result = tune(config)
+    study = optuna.load_study(study_name=result["study"], storage=config["tuning"]["storage"])
+    assert study.trials[0].state == optuna.trial.TrialState.COMPLETE
+    assert study.trials[0].intermediate_values == {1: 0.5, 2: 0.5}
+    assert result["best_value"] == 0.5
 
 
 def test_missing_validation_data_aborts_before_tuning_trials(make_config):

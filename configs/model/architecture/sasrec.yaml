@@ -1,0 +1,5 @@
+name: sasrec
+embedding_dim: 64
+heads: 2
+blocks: 2
+dropout: 0.2

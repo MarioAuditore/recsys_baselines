@@ -1,0 +1,25 @@
+# @package tuning.space
+model:
+  embedding_dim:
+    type: categorical
+    choices: [16, 32, 64, 128]
+  blocks:
+    type: categorical
+    choices: [1, 2, 3, 4]
+  heads:
+    type: categorical
+    choices: [1, 2, 4]
+  dim_feedforward:
+    type: categorical
+    choices: [32, 64, 128, 256]
+  dropout:
+    type: float
+    low: 0.0
+    high: 0.5
+    step: 0.1
+training:
+  learning_rate:
+    type: float
+    low: 0.0001
+    high: 0.003
+    log: true

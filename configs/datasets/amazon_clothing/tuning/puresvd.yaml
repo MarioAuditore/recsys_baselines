@@ -2,14 +2,5 @@
 defaults:
 - /datasets/amazon_clothing/puresvd
 - /optuna: tpe
+- /optuna/puresvd_space
 - _self_
-tuning:
-  space:
-    model:
-      rank:
-        type: categorical
-        choices:
-        - 16
-        - 32
-        - 64
-        - 128

@@ -7,6 +7,8 @@ from src.data.batches import sequence_batches
 from src.errors import InvalidHyperparameters
 from src.losses.sequence import build_sequence_loss
 
+SASREC_WINDOW_VERSION = 2
+
 
 class AttentionBlock(nn.Module):
     def __init__(self, dim, heads, dropout, dim_feedforward, activation):
@@ -36,8 +38,9 @@ class SASRec(nn.Module):
         super().__init__()
         self.pad_id = history.n_items
         self.length = history.max_seq_length or int(
-            max(len(history.sequence(u)) for u in history.users)
+            (history.offsets[1:] - history.offsets[:-1]).max()
         )
+        self.context_length = history.training_context_length
         dim = config["embedding_dim"]
         if min(dim, config["heads"]) < 1:
             raise InvalidHyperparameters("embedding_dim and heads must be positive")
@@ -120,7 +123,9 @@ class SASRec(nn.Module):
 
     def encode(self, users, history):
         device = self.item_embedding.weight.device
-        sequences = torch.as_tensor(history.padded(users, max_length=self.length), device=device)
+        sequences = torch.as_tensor(
+            history.padded(users, max_length=self.context_length), device=device
+        )
         lengths = (sequences != self.pad_id).sum(1)
         hidden = self(sequences)
         return hidden[torch.arange(len(users), device=device), lengths - 1]

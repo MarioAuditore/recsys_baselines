@@ -1,13 +1,9 @@
 # @package _global_
 defaults:
 - dataset
+- /model: itemknn
 - _self_
 - /execution
 model:
-  name: itemknn
-  loss: null
   neighbors: 100
-  block_size: 128
   shrinkage: 0.0
-training:
-  batch_size: 1024

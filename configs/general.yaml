@@ -1,5 +1,6 @@
 # @package _global_
 seed: 42
 training:
+  batch_size: 128
   epochs: 1000
   patience: 100

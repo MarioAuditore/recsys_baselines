@@ -10,6 +10,7 @@ from src.data import PreparedDataset
 from src.evaluation import evaluate_model
 from src.models import build_model
 from src.models.baselines import Baseline
+from src.models.sasrec import SASRec
 from src.training.checkpoints import checkpoint_dataset_path, load_checkpoint, seed_everything
 from src.training.runtime import configure_device
 
@@ -40,7 +41,7 @@ def _result_record(config, dataset, history, checkpoint, model, result):
         training_runtime = training_runtime | {"device": "cpu"}
         device = "cpu"
 
-    return {
+    record = {
         "schema_version": 1,
         "run_id": config["run_name"],
         "seed": config["seed"],
@@ -61,6 +62,12 @@ def _result_record(config, dataset, history, checkpoint, model, result):
         "environment": _environment(device),
         **result,
     }
+    if isinstance(model, SASRec):
+        record["sasrec_context"] = {
+            "training_window_version": checkpoint.get("sasrec_window_version"),
+            "evaluation_context_length": model.context_length,
+        }
+    return record
 
 
 def evaluate_checkpoint(config):
@@ -81,6 +88,12 @@ def evaluate_checkpoint(config):
     seed_everything(config["seed"])
     model = build_model(history, config["model"], config["seed"], device)
     model.load_state_dict(checkpoint["model_state"])
+    if isinstance(model, SASRec):
+        context_length = checkpoint.get("context_length")
+        if context_length is None:
+            # Older checkpoints used one retained event as the target.
+            context_length = int((history.offsets[1:] - history.offsets[:-1]).max()) - 1
+        model.context_length = context_length
     result = evaluate_model(model, dataset, history, config["split"], config["evaluation"])
     record = _result_record(config, dataset, history, checkpoint, model, result)
     path = config["output"]["path"]
@@ -92,7 +105,11 @@ def evaluate_checkpoint(config):
         except (OSError, ValueError):
             saved = None
         # The elapsed time changes even when the evaluation produces the same result.
-        if isinstance(saved, dict) and (saved | {"timing": record["timing"]}) == record:
-            return saved
+        if isinstance(saved, dict):
+            previous = saved | {"timing": record["timing"]}
+            if "sasrec_context" in record:
+                previous.setdefault("sasrec_context", record["sasrec_context"])
+            if previous == record:
+                return saved
         raise
     return record

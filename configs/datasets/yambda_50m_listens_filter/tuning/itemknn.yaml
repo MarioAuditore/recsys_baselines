@@ -2,19 +2,13 @@
 defaults:
 - /datasets/yambda_50m_listens_filter/itemknn
 - /optuna: tpe
+- /optuna/itemknn_space
 - _self_
 tuning:
   space:
     model:
       neighbors:
-        type: categorical
         choices:
         - 25
         - 50
         - 100
-      shrinkage:
-        type: categorical
-        choices:
-        - 0.0
-        - 10.0
-        - 100.0

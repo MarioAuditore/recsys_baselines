@@ -1,15 +1,12 @@
 # @package _global_
 defaults:
 - dataset
+- /model/architecture/ultragcn@model
 - _self_
 - /execution
 model:
-  name: ultragcn
   embedding_dim: 64
-  init_std: 0.0001
   neighbors: 10
-  block_size: 128
-  include_self: true
   loss:
     name: ultragcn
     w1: 1.0
@@ -21,9 +18,5 @@ model:
     regularization: 0.0001
   sampling:
     count: 10
-    distribution: uniform
-    alpha: 0.75
 training:
-  batch_size: 1024
   learning_rate: 0.001
-  weight_decay: 0.0

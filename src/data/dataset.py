@@ -2,6 +2,7 @@
 
 import hashlib
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -130,6 +131,25 @@ class History:
 
     def sequence(self, user):
         return self.flat_items[self.offsets[user] : self.offsets[user + 1]]
+
+    @cached_property
+    def _full_sequences(self):
+        counts = np.bincount(self.full.user_id.to_numpy(), minlength=self.n_users)
+        return np.r_[0, counts.cumsum()], self.full.item_id.to_numpy()
+
+    @cached_property
+    def training_context_length(self):
+        offsets, _ = self._full_sequences
+        longest = int((offsets[self.users + 1] - offsets[self.users]).max()) - 1
+        return min(longest, self.max_seq_length) if self.max_seq_length is not None else longest
+
+    def training_sequence(self, user):
+        """Include one preceding event so the retained events can all be targets."""
+        offsets, items = self._full_sequences
+        stop = offsets[user + 1]
+        retained = self.offsets[user + 1] - self.offsets[user]
+        start = max(offsets[user], stop - retained - 1)
+        return items[start:stop]
 
     @property
     def matrix(self):

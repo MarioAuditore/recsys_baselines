@@ -1,11 +1,6 @@
-name: lightgcn
-embedding_dim: 64
-layers: 3
-init_std: 0.1
+defaults:
+- architecture/lightgcn@_here_
+- _self_
 loss:
   name: bpr
   regularization: 0.0001
-sampling:
-  count: 1
-  distribution: uniform
-  alpha: 0.75

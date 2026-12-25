@@ -12,15 +12,16 @@ def sequence_batches(history, batch_size, device, target_start=None, *, target_m
         target_mask = history.events.timestamp.to_numpy() >= target_start
     for start in range(0, len(users), batch_size):
         batch_users = users[start : start + batch_size]
-        length = max(len(history.sequence(u)) - 1 for u in batch_users)
+        sequences = [history.training_sequence(user) for user in batch_users]
+        length = max(map(len, sequences)) - 1
         inputs = np.full((len(batch_users), length), history.n_items, dtype=np.int64)
         targets = inputs.copy()
-        for row, user in enumerate(batch_users):
-            seq = history.sequence(user)
+        for row, (user, seq) in enumerate(zip(batch_users, sequences, strict=True)):
             size = len(seq) - 1
             inputs[row, :size], targets[row, :size] = seq[:-1], seq[1:]
             if target_mask is not None:
-                eligible = target_mask[history.offsets[user] + 1 : history.offsets[user + 1]]
+                stop = history.offsets[user + 1]
+                eligible = target_mask[stop - size : stop]
                 targets[row, :size][~eligible] = history.n_items
         if (targets != history.n_items).any():
             yield torch.as_tensor(inputs, device=device), torch.as_tensor(targets, device=device)

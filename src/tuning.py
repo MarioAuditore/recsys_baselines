@@ -16,6 +16,7 @@ from optuna.storages.journal import JournalFileBackend
 from src.artifacts import atomic_path, fingerprint, write_json
 from src.data import PreparedDataset
 from src.errors import InvalidHyperparameters
+from src.models.sasrec import SASREC_WINDOW_VERSION
 from src.training import run_training
 
 
@@ -84,13 +85,13 @@ def _in_search_space(value, spec):
     return isclose(offset, round(offset), rel_tol=0, abs_tol=1e-8)
 
 
-def _configure_tpe_start(study, search, starting_params, config, parallel):
+def _configure_tpe_start(study, search, starting_params, config, parallel, n_startup_trials):
     previous_trials = len(study.get_trials(deepcopy=False))
     if previous_trials:
         if not parallel:
             # Restarting with the original seed repeats TPE's startup samples.
             seed = (config["seed"] + previous_trials) % (2**32)
-            study.sampler = optuna.samplers.TPESampler(seed=seed)
+            study.sampler = optuna.samplers.TPESampler(seed=seed, n_startup_trials=n_startup_trials)
         return
     if not config["tuning"].get("enqueue_default", True):
         return
@@ -159,6 +160,7 @@ def tune(config, *, output_dir=None):
         raise ValueError("Tuning requires train-only fit and independent validation")
     options = config.get("tuning", {})
     parallel = options.get("parallel_mode", True)
+    n_startup_trials = options.get("n_startup_trials", 10)
     space = options.get("space")
     if not space:
         raise ValueError(
@@ -195,7 +197,9 @@ def tune(config, *, output_dir=None):
         )
     elif options["sampler"] == "tpe":
         sampler = optuna.samplers.TPESampler(
-            seed=None if parallel else config["seed"], constant_liar=parallel
+            seed=None if parallel else config["seed"],
+            constant_liar=parallel,
+            n_startup_trials=n_startup_trials,
         )
     else:
         raise ValueError("sampler must be grid or tpe")
@@ -214,8 +218,14 @@ def tune(config, *, output_dir=None):
             "space": search,
             "seed": config["seed"],
             "sampler": options["sampler"],
-            "pruning": [options["pruning"], options["warmup_epochs"]],
+            # Preserve the identity of existing grid studies using the old defaults.
+            "pruning": [False, 0],
         }
+        | (
+            {"sasrec_window_version": SASREC_WINDOW_VERSION}
+            if config["model"]["name"] == "sasrec"
+            else {}
+        )
     )
     name = (
         options["study_name"]
@@ -234,18 +244,13 @@ def tune(config, *, output_dir=None):
         output = output_root / "tuning" / name
         if storage and storage.startswith("sqlite:///"):
             Path(storage.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
-    pruner = (
-        optuna.pruners.MedianPruner(n_warmup_steps=options["warmup_epochs"])
-        if options["pruning"]
-        else optuna.pruners.NopPruner()
-    )
     with _study_lock(output, parallel):
         study = optuna.create_study(
             study_name=name,
             storage=storage,
             direction="maximize",
             sampler=sampler,
-            pruner=pruner,
+            pruner=optuna.pruners.NopPruner(),
             load_if_exists=True,
         )
         stored_identity = study.user_attrs.get("identity")
@@ -254,7 +259,7 @@ def tune(config, *, output_dir=None):
         elif stored_identity != identity:
             raise ValueError("Existing study belongs to another experiment/protocol")
         if isinstance(sampler, optuna.samplers.TPESampler):
-            _configure_tpe_start(study, search, starting_params, config, parallel)
+            _configure_tpe_start(study, search, starting_params, config, parallel, n_startup_trials)
     if storage is None:
         # Each in-memory study starts again at trial 0, so reserve its own directory.
         try:
@@ -285,14 +290,11 @@ def tune(config, *, output_dir=None):
         trial_config = OmegaConf.to_container(cfg, resolve=True)
         trial.set_user_attr("config", trial_config)
 
-        def on_epoch(epoch, metric):
-            trial.report(metric, epoch)
-            if trial.should_prune():
-                raise optuna.TrialPruned()
-
         try:
             summary = run_training(
-                trial_config, epoch_callback=on_epoch, prepared_data=(dataset, history)
+                trial_config,
+                epoch_callback=lambda epoch, metric: trial.report(metric, step=epoch),
+                prepared_data=(dataset, history),
             )
         except trial_errors as error:
             trial.set_user_attr("failure", str(error))

@@ -2,20 +2,5 @@
 defaults:
 - /datasets/ml1m_filter/itemknn
 - /optuna: tpe
+- /optuna/itemknn_space
 - _self_
-tuning:
-  space:
-    model:
-      neighbors:
-        type: categorical
-        choices:
-        - 25
-        - 50
-        - 100
-        - 200
-      shrinkage:
-        type: categorical
-        choices:
-        - 0.0
-        - 10.0
-        - 100.0

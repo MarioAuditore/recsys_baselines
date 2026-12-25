@@ -1,14 +1,21 @@
 import csv
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from copy import deepcopy
 from pathlib import Path
 from re import escape
 
 import pytest
 from omegaconf import OmegaConf
+from optuna import load_study
+from optuna.samplers import TPESampler
+from optuna.storages import JournalStorage
+from optuna.storages.journal import JournalFileBackend
+from optuna.trial import TrialState
 
 from src.config import compose
 from src.tuning import _in_search_space, _search_specs, tune
@@ -54,15 +61,14 @@ def test_every_experiment_composes(dataset, max_seq_length):
         "lightgcn",
         "ultragcn",
         "sasrec",
-        "sasrec_sce",
     )
     for model in models:
         cfg = compose(config_name=f"{dataset}.{model}")
         assert cfg["dataset"]["name"] == dataset
-        assert cfg["model"]["name"] == model.removesuffix("_sce")
+        assert cfg["model"]["name"] == model
         assert cfg["max_seq_length"] == max_seq_length
         assert cfg["training"]["epochs"] == 1000 and cfg["training"]["patience"] == 100
-        assert cfg["training"]["batch_size"] > 0
+        assert cfg["training"]["batch_size"] == 128
         assert not cfg.get("tuning", {}).get("space")
         if model not in {"random", "mostpopular"}:
             search = compose(config_name=f"{dataset}.tuning.{model}")
@@ -71,12 +77,38 @@ def test_every_experiment_composes(dataset, max_seq_length):
             assert search["training"] == cfg["training"]
             assert search["tuning"]["sampler"] == "tpe" and search["tuning"]["space"]
             assert search["tuning"]["parallel_mode"] is True
-            if model in {"sasrec", "sasrec_sce"}:
-                assert cfg["training"]["batch_size"] == 128
+            leaf = OmegaConf.load(
+                Path(__file__).parents[1] / "configs" / "datasets" / dataset / f"{model}.yaml"
+            )
+            if cfg["model"]["loss"] is not None:
+                assert leaf.model.loss == cfg["model"]["loss"]
+            resolved = OmegaConf.create(search)
+            for key, _ in _search_specs(search["tuning"]["space"]):
+                assert OmegaConf.select(leaf, key, default=object()) == OmegaConf.select(
+                    resolved, key
+                ), key
+            if model == "sasrec":
+                is_yambda = dataset.startswith("yambda")
+                assert cfg["model"]["loss"]["name"] == ("sce" if is_yambda else "ce")
                 assert search["tuning"]["enqueue_default"]
-                resolved = OmegaConf.create(search)
+                assert set(search["tuning"]["space"]["training"]) == {"learning_rate"}
+                assert "loss" not in search["tuning"]["space"]["model"]
                 for key, spec in _search_specs(search["tuning"]["space"]):
                     assert _in_search_space(OmegaConf.select(resolved, key), spec), key
+                if is_yambda:
+                    grid = compose(config_name=f"{dataset}.tuning.sce_grid")
+                    assert grid["model"] == cfg["model"]
+                    assert grid["training"] == cfg["training"]
+                    assert grid["tuning"]["sampler"] == "grid"
+                    assert grid["tuning"]["trials"] == 6
+                    assert grid["tuning"]["space"] == {
+                        "model": {
+                            "loss": {
+                                "bucket_size_y": {"type": "categorical", "choices": [64, 256, 512]},
+                                "mix_x": {"type": "categorical", "choices": [False, True]},
+                            }
+                        }
+                    }
 
 
 def test_sasrec_training_values_are_independent_of_the_search_space():
@@ -85,9 +117,10 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     assert compose(config_name="datasets.ml1m.sasrec") == training
     assert training["model"]["embedding_dim"] == preset.model.embedding_dim
     assert training["model"]["dropout"] == preset.model.dropout
-    assert training["model"]["loss"]["name"] == "ce"
+    assert training["model"]["loss"] == {"name": "ce"}
     assert training["training"]["learning_rate"] == preset.training.learning_rate
-    assert training["training"]["batch_size"] == preset.training.batch_size
+    general = OmegaConf.load(Path(__file__).parents[1] / "configs/general.yaml")
+    assert training["training"]["batch_size"] == general.training.batch_size
     with pytest.raises(ValueError, match="select a search preset"):
         tune(training)
     large = compose(["training.batch_size=1024"], config_name="ml1m.sasrec")
@@ -95,12 +128,49 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     smoke = compose(["runtime=cpu_smoke"], config_name="ml1m.sasrec")
     assert smoke["training"]["batch_size"] == 8 and smoke["max_seq_length"] == 16
     assert smoke["training"]["epochs"] == 2 and smoke["training"]["patience"] is None
-    for dataset, choices in [("amazon_beauty", [8, 32, 64, 128]), ("ml1m", [64, 128])]:
-        search = compose(config_name=f"{dataset}.tuning.sasrec")
-        assert search["tuning"]["space"]["training"]["batch_size"]["choices"] == choices
-    sce = compose(config_name="ml1m.sasrec_sce")
-    assert sce["model"]["loss"]["name"] == "sce"
-    assert sce["model"]["loss"]["n_buckets"] > 0
+    search = compose(["training.batch_size=1024"], config_name="amazon_beauty.tuning.sasrec")
+    assert search["training"]["batch_size"] == 1024
+    assert "batch_size" not in search["tuning"]["space"]["training"]
+    sce = compose(config_name="yambda50m_listens.sasrec")
+    assert sce["model"]["loss"] == {
+        "name": "sce",
+        "n_buckets": 202,
+        "bucket_size_x": 202,
+        "bucket_size_y": 256,
+        "mix_x": False,
+    }
+
+
+def test_yambda_sce_grid_visits_each_loss_combination(prepared, tmp_path):
+    dataset, _ = prepared
+    config = compose(
+        [
+            "runtime=cpu_smoke",
+            "training.epochs=1",
+            "training.max_batches=1",
+            "tuning.parallel_mode=false",
+            "tuning.storage=null",
+        ],
+        config_name="yambda50m_listens.tuning.sce_grid",
+    )
+    config["dataset"]["path"] = str(dataset.path)
+    config["output"]["dir"] = str(tmp_path / "sce")
+    result = tune(config)
+    trials = result["trials"]
+    assert len(trials) == 6
+    assert all(trial["state"] == "COMPLETE" for trial in trials)
+    assert {
+        (trial["params"]["model.loss.bucket_size_y"], trial["params"]["model.loss.mix_x"])
+        for trial in trials
+    } == {(size, mix) for size in (64, 256, 512) for mix in (False, True)}
+    assert all(
+        set(trial["params"]) == {"model.loss.bucket_size_y", "model.loss.mix_x"} for trial in trials
+    )
+    assert OmegaConf.load(result["best_config"]).model.loss == {
+        **config["model"]["loss"],
+        "bucket_size_y": result["best_params"]["model.loss.bucket_size_y"],
+        "mix_x": result["best_params"]["model.loss.mix_x"],
+    }
 
 
 @pytest.mark.parametrize(
@@ -151,7 +221,15 @@ def test_filtered_preset_cli_accepts_config_dir_with_equals(tmp_path, cutoff):
     assert resolved.preparation.min_rating == (4 if cutoff is None else cutoff)
 
 
-def test_optuna_resume_and_export(make_config, tmp_path):
+def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch):
+    startup_counts = []
+
+    class RecordingTPE(TPESampler):
+        def __init__(self, *, n_startup_trials=10, **kwargs):
+            startup_counts.append(n_startup_trials)
+            super().__init__(n_startup_trials=n_startup_trials, **kwargs)
+
+    monkeypatch.setattr("src.tuning.optuna.samplers.TPESampler", RecordingTPE)
     cfg = make_config()
     cfg["training"]["epochs"] = 1
     preset = compose(
@@ -174,7 +252,6 @@ def test_optuna_resume_and_export(make_config, tmp_path):
         parallel_mode=False,
         study_name="test_study",
         storage=f"sqlite:///{tmp_path}/study.db",
-        pruning=False,
         space=legacy_space,
     )
     first = tune(cfg)
@@ -184,6 +261,7 @@ def test_optuna_resume_and_export(make_config, tmp_path):
     }
     cfg["tuning"]["space"] = space
     second = tune(cfg)
+    assert startup_counts == [100, 100, 100]
     assert first["identity"] == second["identity"]
     assert len(first["trials"]) == 1 and len(second["trials"]) == 2
     assert first["trials"][0]["params"] != second["trials"][1]["params"]
@@ -209,7 +287,7 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
         "runtime=cpu_smoke",
         f"dataset.path={dataset.path}",
         "model.embedding_dim=32",
-        "training.batch_size=128",
+        "training.batch_size=512",
         "training.epochs=1",
         "training.max_batches=1",
         "tuning.study_name=shared",
@@ -240,7 +318,7 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
     assert all(trial["state"] == "COMPLETE" for trial in summary["trials"])
     starting = summary["trials"][0]["params"]
     assert starting["model.embedding_dim"] == 32
-    assert starting["training.batch_size"] == 128
+    assert "training.batch_size" not in starting
     assert all(trial["params"] != starting for trial in summary["trials"][1:])
 
     best = OmegaConf.load(output / "best.yaml")
@@ -250,7 +328,9 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
     with (output / "trials.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert [row["number"] for row in rows] == ["0", "1", "2", "3", "4"]
-    assert all((output / row["config_path"]).is_file() for row in rows)
+    assert all(
+        OmegaConf.load(output / row["config_path"]).training.batch_size == 512 for row in rows
+    )
     assert (output / "trial_0/best.pt").is_file()
 
     incompatible = subprocess.run(
@@ -272,6 +352,46 @@ def test_tpe_skips_starting_config_outside_search_space(make_config):
     with pytest.warns(UserWarning, match=r"outside the search space: model\.neighbors"):
         result = tune(cfg)
     assert result["trials"][0]["params"] == {"model.neighbors": 1}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Parallel mode uses POSIX file locking")
+def test_tuning_sigterm_finalizes_active_trial(prepared, tmp_path):
+    dataset, _ = prepared
+    output = tmp_path / "interrupted"
+    command = [
+        sys.executable,
+        "-m",
+        "src.tune",
+        "-cn",
+        "ml1m.tuning.sasrec",
+        "runtime=cpu_smoke",
+        f"dataset.path={dataset.path}",
+        f"output.dir={tmp_path}",
+        "model.embedding_dim=32",
+        "training.batch_size=64",
+        "training.epochs=1000",
+        "training.max_batches=1",
+        "tuning.study_name=interrupted",
+        "tuning.trials=1",
+    ]
+    worker = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        started = output / "trial_0/validation.jsonl"
+        deadline = time.monotonic() + 30
+        while not started.is_file() and worker.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.is_file(), "The tuning worker did not start training"
+        worker.terminate()
+        stdout, stderr = worker.communicate(timeout=30)
+        assert worker.returncode == 128 + signal.SIGTERM, stdout + stderr
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.communicate()
+
+    storage = JournalStorage(JournalFileBackend(str(output / "study.journal")))
+    study = load_study(study_name="interrupted", storage=storage)
+    assert [trial.state for trial in study.trials] == [TrialState.FAIL]
 
 
 @pytest.mark.parametrize(
@@ -380,7 +500,6 @@ def test_grid_search_visits_configured_values(make_config, tmp_path):
         trials=2,
         parallel_mode=False,
         storage=f"sqlite:///{tmp_path}/grid.db",
-        pruning=False,
         space={"model.neighbors": {"type": "categorical", "choices": [1, 2]}},
     )
     result = tune(cfg)

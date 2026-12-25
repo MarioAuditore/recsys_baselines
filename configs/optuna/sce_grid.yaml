@@ -1,0 +1,14 @@
+# @package tuning
+defaults:
+- grid
+- _self_
+trials: 6
+space:
+  model:
+    loss:
+      bucket_size_y:
+        type: categorical
+        choices: [64, 256, 512]
+      mix_x:
+        type: categorical
+        choices: [false, true]

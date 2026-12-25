@@ -14,6 +14,7 @@ from src.errors import InvalidHyperparameters
 from src.evaluation import evaluate_model
 from src.models import build_model
 from src.models.baselines import Baseline
+from src.models.sasrec import SASREC_WINDOW_VERSION, SASRec
 from src.training.checkpoints import (
     checkpoint_dataset_path,
     load_checkpoint,
@@ -64,6 +65,11 @@ def training_signature(config):
             "evaluation": config["evaluation"],
             "runtime": config["runtime"],
         }
+        | (
+            {"sasrec_window_version": SASREC_WINDOW_VERSION}
+            if config["model"]["name"] == "sasrec"
+            else {}
+        )
     )
 
 
@@ -208,6 +214,9 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
         if mode == "finetune"
         else (previous.get("parent_checkpoint") if previous else None),
     }
+    if isinstance(model, SASRec):
+        checkpoint_metadata["sasrec_window_version"] = SASREC_WINDOW_VERSION
+        checkpoint_metadata["context_length"] = model.context_length
     started = time.perf_counter()
     with tqdm(
         total=epochs,

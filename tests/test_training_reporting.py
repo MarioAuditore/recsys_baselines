@@ -53,6 +53,33 @@ def test_resume_matches_uninterrupted(make_config):
     assert a["global_step"] == b["global_step"]
 
 
+def test_legacy_sasrec_checkpoint_keeps_its_scoring_context(make_config, monkeypatch):
+    config = make_config()
+    config["training"]["epochs"] = 1
+    config["checkpoint"] = run_training(config)["best_checkpoint"]
+    checkpoint = load_checkpoint(config["checkpoint"])
+    assert checkpoint.pop("context_length") == config["max_seq_length"]
+    checkpoint.pop("sasrec_window_version")
+    save_checkpoint(config["checkpoint"], checkpoint)
+
+    from src.training import checkpoint_evaluation
+
+    evaluate = checkpoint_evaluation.evaluate_model
+
+    def score(model, *args):
+        assert model.context_length == config["max_seq_length"] - 1
+        return evaluate(model, *args)
+
+    monkeypatch.setattr(checkpoint_evaluation, "evaluate_model", score)
+    record = evaluate_checkpoint(config)
+    assert record.pop("sasrec_context") == {
+        "training_window_version": None,
+        "evaluation_context_length": config["max_seq_length"] - 1,
+    }
+    write_json(config["output"]["path"], record, overwrite=True)
+    assert evaluate_checkpoint(config) == record
+
+
 @pytest.mark.parametrize("hard_links", [True, False])
 def test_resume_restores_best_after_interrupted_publication(make_config, monkeypatch, hard_links):
     config = make_config()
@@ -150,7 +177,16 @@ def test_train_evaluate_finetune_and_refit(make_config, strategy, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["random", "mostpopular", "itemknn", "puresvd", "lightgcn", "ultragcn", "sasrec_sce"]
+    "name",
+    [
+        "random",
+        "mostpopular",
+        "itemknn",
+        "puresvd",
+        "lightgcn",
+        "ultragcn",
+        "yambda50m_listens.sasrec",
+    ],
 )
 def test_all_models_runner(make_config, name):
     cfg = make_config(name, suffix=name)
@@ -243,7 +279,8 @@ def test_report_refresh_includes_new_model_in_existing_chart(make_config, tmp_pa
     notes.write_text("experiment notes")
 
     evaluate("puresvd")
-    assert report(results, output)["groups"] == 2
+    summary = report(results, output)
+    assert summary["groups"] == 2 and summary["setup_mismatches"] == 0
     assert {group["model"] for group in read_json(output / "aggregate.json")} == {
         "puresvd",
         "sasrec",
@@ -266,3 +303,63 @@ def test_report_refresh_includes_new_model_in_existing_chart(make_config, tmp_pa
     (bucket_only,) = output.glob("*_tail_only_at_3.svg")
     assert "NA" in bucket_only.read_text()
     assert notes.read_text() == "experiment notes"
+
+
+def test_report_highlights_setup_mismatches_without_pooling_seeds(make_config, tmp_path):
+    results = tmp_path / "results"
+    output = tmp_path / "report"
+    config = make_config(suffix="base")
+    config["training"]["epochs"] = 1
+    config["evaluation"]["ks"] = [3]
+    config["output"]["path"] = str(results / "base.json")
+    config["checkpoint"] = run_training(config)["best_checkpoint"]
+    base = evaluate_checkpoint(config)
+    assert base["sasrec_context"] == {
+        "training_window_version": 2,
+        "evaluation_context_length": 6,
+    }
+
+    replica = deepcopy(base)
+    replica.update(seed=43, run_id="replica")
+
+    tuned = deepcopy(base)
+    tuned["run_id"] = "tuned"
+    tuned["config"]["training"]["learning_rate"] = 0.0002
+
+    legacy = deepcopy(base)
+    legacy.update(seed=44, run_id="legacy")
+    legacy.pop("sasrec_context")
+
+    changed = deepcopy(base)
+    changed.update(seed=45, run_id="changed")
+    changed["config"]["training"]["batch_size"] = 128
+
+    other_split = deepcopy(base)
+    other_split["run_id"] = "other_split"
+    other_split["dataset"]["fingerprint"] = "other-fingerprint"
+    other_split["config"]["dataset"]["path"] = "data/alternate-split"
+
+    for record in (replica, tuned, legacy, changed, other_split):
+        write_json(results / f"{record['run_id']}.json", record)
+    summary = report(results, output)
+
+    assert summary["groups"] == 5
+    assert summary["setup_mismatches"] == 4
+    groups = read_json(output / "aggregate.json")
+    by_run = {run["run_id"]: group for group in groups for run in group["runs"]}
+    assert by_run["base"]["seeds"] == [42, 43]
+    assert by_run["legacy"]["seeds"] == [44]
+    assert by_run["tuned"]["comparison_id"] == by_run["base"]["comparison_id"]
+    assert by_run["other_split"]["comparison_id"] != by_run["base"]["comparison_id"]
+    markdown = (output / "metrics.md").read_text()
+    assert "## Setup mismatches" in markdown
+    for field in (
+        "dataset.fingerprint",
+        "training.batch_size",
+        "sasrec_context.training_window_version",
+        "sasrec_context.evaluation_context_length",
+    ):
+        assert f"`{field}`" in markdown
+    assert "`training.learning_rate`" not in markdown
+    assert '"unknown"' in markdown
+    assert "data/alternate-split" in markdown

@@ -31,7 +31,6 @@ preparation:
   sample_seed: 42
   memory_limit: 2GB
 training:
-  batch_size: 128
   learning_rate: 0.001
   optimizer: adam
   weight_decay: 0.0

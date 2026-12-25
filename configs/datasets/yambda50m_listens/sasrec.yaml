@@ -1,23 +1,20 @@
 # @package _global_
 defaults:
 - dataset
+- /model/preset/sasrec
 - _self_
 - /execution
 model:
-  name: sasrec
   embedding_dim: 128
   heads: 4
   blocks: 2
   dim_feedforward: 32
-  activation: gelu
   dropout: 0.4
   loss:
-    name: ce
-    n_buckets: 8
-    bucket_size_x: 64
+    name: sce
+    n_buckets: 202
+    bucket_size_x: 202
     bucket_size_y: 256
     mix_x: false
 training:
-  batch_size: 128
   learning_rate: 0.0007916981165459
-  weight_decay: 0.0

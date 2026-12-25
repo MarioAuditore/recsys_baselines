@@ -39,8 +39,11 @@ def prepared(tmp_path):
 def make_config(prepared, tmp_path):
     dataset, base = prepared
 
-    def make(model="sasrec", suffix="run"):
-        cfg = compose([f"model={model}", "runtime=cpu_smoke"])
+    def make(preset="sasrec", suffix="run"):
+        if "." in preset:
+            cfg = compose(["runtime=cpu_smoke"], config_name=preset)
+        else:
+            cfg = compose([f"model={preset}", "runtime=cpu_smoke"])
         cfg["dataset"] = deepcopy(base["dataset"])
         cfg["run_name"] = suffix
         cfg["output"] = {
@@ -55,9 +58,9 @@ def make_config(prepared, tmp_path):
         cfg["training"].update(epochs=2, batch_size=3, max_batches=2, patience=None)
         if "embedding_dim" in cfg["model"]:
             cfg["model"]["embedding_dim"] = 8
-        if model == "puresvd":
+        if cfg["model"]["name"] == "puresvd":
             cfg["model"]["rank"] = 2
-        if model in ("itemknn", "ultragcn"):
+        if cfg["model"]["name"] in ("itemknn", "ultragcn"):
             cfg["model"].update(neighbors=2, block_size=3)
         return cfg
 

@@ -1,0 +1,9 @@
+# @package tuning.space
+model:
+  rank:
+    type: categorical
+    choices:
+    - 16
+    - 32
+    - 64
+    - 128

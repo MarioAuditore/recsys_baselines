@@ -1,0 +1,6 @@
+# @package _global_
+defaults:
+- /model/architecture/sasrec@model
+- _self_
+model:
+  activation: gelu

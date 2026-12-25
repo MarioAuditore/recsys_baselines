@@ -1,0 +1,10 @@
+name: ultragcn
+embedding_dim: 64
+init_std: 0.0001
+neighbors: 10
+block_size: 128
+include_self: true
+sampling:
+  count: 10
+  distribution: uniform
+  alpha: 0.75

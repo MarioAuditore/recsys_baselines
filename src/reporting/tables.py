@@ -138,8 +138,8 @@ def _comparison_lines(comparison_id, groups):
                 "",
                 "### Runs",
                 "",
-                "| Model | Group | Seed | Run | Checkpoint epoch |",
-                "|---|---|---:|---|---:|",
+                "| Model | Group | Seed | Run | Checkpoint epoch | Dataset path |",
+                "|---|---|---:|---|---:|---|",
             ]
         )
         for group, run in runs:
@@ -152,13 +152,14 @@ def _comparison_lines(comparison_id, groups):
                         run["seed"],
                         run.get("run_id") or "—",
                         epoch if epoch is not None else "—",
+                        run.get("dataset_path") or "—",
                     ]
                 )
             )
     return lines
 
 
-def write_tables(output: Path, panels, confidence):
+def write_tables(output: Path, panels, confidence, mismatches):
     """Write long CSV and per-comparison Markdown from the same aggregates."""
     _write_csv(output / "metrics.csv", panels)
     lines = [
@@ -169,6 +170,21 @@ def write_tables(output: Path, panels, confidence):
         f"Brackets show the {confidence * 100:g}% confidence interval when at least two seeds "
         "have a value. PNG and SVG charts show metrics by popularity bucket.",
     ]
+    if mismatches:
+        lines += [
+            "",
+            "## Setup mismatches",
+            "",
+            "These groups used different settings within the same dataset and evaluation split.",
+            "",
+            "| Dataset | Split | Setting | Values by group |",
+            "|---|---|---|---|",
+        ]
+        for dataset, split, field, variants in mismatches:
+            values = "; ".join(
+                f"`{label}` in {', '.join(group_ids)}" for label, group_ids in variants.items()
+            )
+            lines.append(_markdown_row([dataset, split, f"`{field}`", values]))
     for comparison_id, groups in panels.items():
         lines.append("")
         lines.extend(_comparison_lines(comparison_id, groups))

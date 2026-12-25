@@ -147,6 +147,8 @@ Use `preparation.sample_users=512` for a deterministic sample in a smoke run. Pr
 
 Both strategies build user and item mappings from training. Held-out events with unknown users or items are excluded and counted in `metadata.json`. Prepared timestamps are in milliseconds, IDs are zero-based, and repeated events are preserved.
 
+Use global temporal splitting (GTS) for a benchmark with a shared chronology. Leave-one-out preserves each user's order, so one user's training events can occur after another user's held-out target. Report the two protocols separately. [Gusak et al., *Time to Split*, RecSys 2025](https://arxiv.org/abs/2507.16289)
+
 The split examples below use the MovieLens archive from the [download step](#download-and-prepare-a-preset). A separate `dataset.path` lets you keep a **different global split ratio** alongside the default.
 
 ```bash
@@ -193,7 +195,7 @@ This command uses the full prepared MovieLens 1M split. Use `-cn <dataset>.<mode
 
 | Preset suffix | Model |
 | --- | --- |
-| `sasrec`, `sasrec_sce` | SASRec with full-catalog cross-entropy (CE) or Scalable Cross-Entropy (SCE) |
+| `sasrec` | SASRec with Scalable Cross-Entropy (SCE) on Yambda and full-catalog cross-entropy (CE) elsewhere |
 | `lightgcn` | LightGCN with Bayesian Personalized Ranking (BPR) |
 | `ultragcn` | UltraGCN with user–item and item–item constraints |
 | `random`, `mostpopular` | Random scores or popularity by interaction count |
@@ -212,7 +214,7 @@ SASRec CE/SCE, LightGCN, and UltraGCN were smoke-tested on an M1 Pro with PyTorc
 
 ### Set or inspect hyperparameters
 
-Edit `model` and `training` in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. The search presets under [`tuning/`](configs/datasets/ml1m/tuning/) define which values Optuna can try. To change one run, pass `key=value` overrides.
+Edit the chosen hyperparameters in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. Each neural preset declares its loss and loss parameters under `model.loss` and inherits shared model settings. Neural models share a training batch size of 128 from [`general.yaml`](configs/general.yaml). To change one run, pass `key=value` overrides.
 
 Set `max_seq_length` in the dataset's [`dataset.yaml`](configs/datasets/ml1m/dataset.yaml) to change the history length for all its models. Training and tuning presets inherit this value. Pass an override such as `max_seq_length=50` for one run.
 
@@ -260,15 +262,16 @@ Evaluation reloads the checkpoint's model, dataset, history, and runtime setting
 ```bash
 python -m src.evaluate checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
   runtime=cuda split=test \
-  evaluation.user_batch_size=256 evaluation.item_block_size=8192 \
   output.path=results/ml1m_gpu/sasrec_test_seed42.json
 ```
 
-CUDA neural models score and rank candidate blocks on the GPU, then send the top item IDs to the CPU for metrics. Use `runtime=mps` on Apple Silicon to score on the GPU with CPU ranking. Tune the two evaluation batch sizes independently of the training batch size.
+CUDA neural models score and rank candidate blocks on the GPU, then send the top item IDs to the CPU for metrics. Use `runtime=mps` on Apple Silicon to score on the GPU with CPU ranking.
+
+The [evaluation defaults](configs/evaluation/default.yaml) are `evaluation.user_batch_size=512` and `evaluation.item_block_size=4096`. The user batch sets how many histories are encoded at once. The item block bounds the number of candidate scores held at a time. Both are independent of the training batch size. Evaluation uses the checkpoint's saved settings unless you pass overrides.
 
 ### Interpret the metrics
 
-The default `next_item` protocol uses the first eligible held-out event per user and ranks the entire active catalog, including items the user has seen. Set `evaluation.protocol=next_new_item` to evaluate unseen targets and mask seen items from the ranking. Check query counts and exclusions in the JSON before comparing runs.
+The default `next_item` protocol uses the first eligible held-out event per user and ranks the entire active catalog, including items the user has seen. An eligible target comes from a user and item in the effective fit history. Evaluation builds the input from the checkpoint's fit split and keeps it fixed throughout the held-out period. Set `evaluation.protocol=next_new_item` to select the first eligible unseen target and mask all previously seen items. Check query counts and exclusions in the JSON before comparing runs.
 
 Set K values with an override such as `'evaluation.ks=[10,20,50]'`. During training or tuning, include the cutoff in `evaluation.selection_metric`.
 
@@ -288,15 +291,19 @@ python -m src.report reporting.input_dir=results/ml1m \
   reporting.output_dir=reports/ml1m
 ```
 
-Open `reports/ml1m/metrics.md` for tables. The same folder contains `metrics.csv`, `aggregate.json`, and PNG and SVG plots. The report groups runs that share a dataset, split, fit history, and evaluation protocol. Within each model configuration, it averages compatible runs across seeds and adds a 95% Student's t confidence interval when at least two seeds contribute. Change it with `reporting.confidence`. Identical results for a checkpoint and seed count once. For conflicting results, include only the result you want to compare.
+The report reads evaluation JSON files under `reporting.input_dir`. Open `reports/ml1m/metrics.md` for tables. The same folder contains `metrics.csv`, `aggregate.json`, and PNG and SVG plots.
 
-Use full epochs and multiple seeds for model quality comparisons. SASRec can use one more input position in evaluation than in training when a sequence reaches the configured history limit.
+Different model hyperparameters get separate rows. The report pools seeds within a matching configuration and adds a 95% Student's t confidence interval when at least two seeds contribute. Change it with `reporting.confidence`. Within each dataset and evaluation split, the **Setup mismatches** section lists any differing benchmark or fixed training settings and the groups that used each value. The Runs table identifies their dataset folders. Distinct test and validation splits use separate panels.
+
+Use full epochs and multiple seeds for model quality comparisons. With `max_seq_length=100`, SASRec takes up to 101 training events per user to produce 100 input positions and their next-item targets. Evaluation uses up to 100 recent events, capped at the longest available training context. Both stages pad to the longest input in each batch.
+
+Start a new training run or Optuna study to use the extra target event with SASRec. Reports group SASRec seeds by the recorded training window version and effective evaluation context. Older result files without this metadata show an unknown context when compared with newer runs.
 
 ## Tune with Optuna
 
 ### Start a TPE search
 
-Use `-cn <dataset>.tuning.<search>`. Each trial fits on the training split and optimizes its best validation score. Evaluate the selected configuration on test after tuning.
+Use `-cn <dataset>.tuning.<search>`. Each trial runs the standard training loop and returns its best validation score. The loop stops at `training.epochs` or after `training.patience` consecutive epochs without validation improvement. Optuna records the validation score at each epoch for the dashboard. Evaluate the selected configuration on test after tuning.
 
 ```bash
 python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
@@ -304,19 +311,21 @@ python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
   tuning.study_name=ml1m_sasrec_tpe
 ```
 
-TPE uses past trial scores to propose new hyperparameters after its startup trials. The default budget is 1,000 trials per worker, with a 100-epoch warm-up for median pruning. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
+TPE starts sampling adaptively after 100 completed trials in the study. Set `tuning.n_startup_trials` to change this threshold. On a fresh study, the 20-trial example stays in the startup phase. The default budget is 1,000 trials per worker. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
+
+If you started a study with Optuna pruning enabled, choose a new study name for the current training protocol.
 
 ### Change the search space or run a grid
 
-The [dataset tuning presets](configs/datasets/ml1m/tuning/) define categorical `choices` and numeric `low`, `high`, and optional `log: true` settings. Include the preset batch size of 128 alongside larger CUDA batches to keep it eligible for the starting trial.
+Search presets under each dataset's [`tuning/`](configs/datasets/ml1m/tuning/) folder combine the fixed training preset with a [shared search space](configs/optuna/). Dataset-specific search ranges are set in the corresponding tuning preset. SASRec uses the [CREATE search space](configs/optuna/sasrec_space.yaml) for embedding size, layers, attention heads, feed-forward width, dropout, and learning rate. Set `training.batch_size` to use a different fixed value throughout a study. When resuming an existing study, use the batch size it started with.
 
 ```bash
 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
-  'tuning.space.training.batch_size.choices=[128,512,1024]' \
+  training.batch_size=1024 \
   tuning.study_name=ml1m_sasrec_cuda
 ```
 
-To hold a batch size fixed, set `training.batch_size` to that value and use a single search choice with the same value.
+Override a field in `tuning.space` when you want to change what Optuna samples. Choose a new study name for a changed search space or fixed batch size.
 
 The MovieLens SASRec grid evaluates four combinations of learning rate and dropout.
 
@@ -325,6 +334,15 @@ python -m src.tune -cn ml1m.tuning.sasrec_grid
 ```
 
 Grid presets use categorical choices for every search parameter. Random and MostPopular have no tuning presets.
+
+### Tune the Yambda SCE loss
+
+```bash
+python -m src.tune -cn yambda50m_listens.tuning.sce_grid runtime=cuda \
+  training.epochs=10 tuning.study_name=yambda_listens_sce_grid
+```
+
+The [six-trial loss grid](configs/optuna/sce_grid.yaml) holds the SASRec architecture and learning rate fixed. It pairs 64, 256, or 512 candidate items per bucket with Mix off or on. The training presets use CREATE's 202 buckets and 202 positions per bucket. The same grid is available as `yambda50m_likes.tuning.sce_grid` and `yambda_50m_listens_filter.tuning.sce_grid`. [Mezentsev et al., *Scalable Cross-Entropy Loss*, RecSys 2024, §4.2](https://arxiv.org/pdf/2409.18721#page=6)
 
 ### Run trials in parallel
 
@@ -346,9 +364,10 @@ Journal-backed studies keep `study.journal`, `trial_<number>/` checkpoints, and 
 
 ### Watch live trials in Optuna Dashboard
 
-Open the journal from the study directory. For an HPC run, you can also point the dashboard at a local copy of the journal and refresh that copy while the workers run.
+Install Optuna Dashboard in your environment, then open the journal from the study directory. For an HPC run, you can also point the dashboard at a local copy of the journal and refresh that copy while the workers run.
 
 ```bash
+python -m pip install optuna-dashboard
 cd optuna_outputs/ml1m_sasrec_parallel
 optuna-dashboard ./study.journal --host 127.0.0.1 --port 8080
 ```
@@ -358,6 +377,8 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080). [Optuna Dashboard installat
 ### Resume a study and use the winner
 
 Repeat the worker command with the same study name, output directory, and experiment settings to continue the search. `tuning.trials` sets how many trials that invocation can add. For a journal in the previous layout, set `output.dir` to the parent of the study folder, for example `output.dir=optuna_outputs/<run_name>/tuning/parallel`.
+
+A worker that receives `SIGTERM` during a trial records that trial as failed before exiting. Restart the worker to continue from the same journal.
 
 For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. The current serial default is `sqlite:///optuna_outputs/optuna.db`. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
 
@@ -400,7 +421,7 @@ python -m src.finetune checkpoint=outputs/sasrec_ml1m_seed42/best.pt \
   training.learning_rate=0.0001 training.epochs=10
 ```
 
-By default, fine-tuning uses train and validation history and learns from validation targets. The model configuration and item/user mappings must match the checkpoint.
+Start from a checkpoint trained on the training partition of the same prepared split. By default, fine-tuning uses train and validation history and learns from validation targets. Keeping the same split ensures the parent run also kept test events held out.
 
 ### Refit from scratch on train and validation
 
