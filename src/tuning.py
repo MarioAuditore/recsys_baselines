@@ -2,16 +2,18 @@
 
 import csv
 import warnings
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from math import isclose
 from pathlib import Path
 from tempfile import mkdtemp
+from time import monotonic
 
 import optuna
 from omegaconf import OmegaConf
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend
+from optuna.trial import TrialState
 
 from src.artifacts import atomic_path, fingerprint, write_json
 from src.data import PreparedDataset
@@ -22,7 +24,7 @@ from src.training import run_training
 
 @contextmanager
 def _study_lock(output, parallel):
-    """Serialize shared initialization and exports without locking training."""
+    """Serialize study setup, trial claims, and exports without locking training."""
     if not parallel:
         yield
         return
@@ -108,6 +110,29 @@ def _configure_tpe_start(study, search, starting_params, config, parallel, n_sta
         study.enqueue_trial(starting_params, skip_if_exists=True)
 
 
+def _run_trials(study, objective, output, parallel, limit, timeout, catch):
+    deadline = None if timeout is None else monotonic() + timeout
+    claimed_states = (TrialState.RUNNING, TrialState.COMPLETE, TrialState.FAIL, TrialState.PRUNED)
+    while True:
+        with ExitStack() as claim:
+            claim.enter_context(_study_lock(output, parallel))
+            if deadline is not None and monotonic() >= deadline:
+                return
+            if len(study.get_trials(deepcopy=False, states=claimed_states)) >= limit:
+                return
+            if isinstance(
+                study.sampler, optuna.samplers.GridSampler
+            ) and study.sampler.is_exhausted(study):
+                return
+
+            def run_claimed_trial(trial):
+                # Optuna has recorded the running trial by the time it calls the objective.
+                claim.close()
+                return objective(trial)
+
+            study.optimize(run_claimed_trial, n_trials=1, catch=catch)
+
+
 def _export_study(study, output, config, identity, search, parallel):
     trials = study.get_trials(deepcopy=False)
     records = [
@@ -140,6 +165,7 @@ def _export_study(study, output, config, identity, search, parallel):
     summary = {
         "study": study.study_name,
         "identity": identity,
+        "trial_limit": study.user_attrs["trial_limit"],
         "best_value": best_value,
         "best_params": best_params,
         "best_config": best_config,
@@ -168,6 +194,9 @@ def tune(config, *, output_dir=None):
         )
     if not isinstance(space, dict):
         raise ValueError("tuning.space must be a mapping")
+    trial_limit = options["trials"]
+    if type(trial_limit) is not int or trial_limit < 1:
+        raise ValueError("tuning.trials must be a positive integer")
     loss = config["model"]["loss"] or {}
     sce_space = options.get("sce_space")
     if sce_space and loss.get("name") == "sce":
@@ -271,6 +300,13 @@ def tune(config, *, output_dir=None):
             study.set_user_attr("identity", identity)
         elif stored_identity != identity:
             raise ValueError("Existing study belongs to another experiment/protocol")
+        stored_limit = study.user_attrs.get("trial_limit")
+        if stored_limit is None:
+            study.set_user_attr("trial_limit", trial_limit)
+        elif stored_limit != trial_limit:
+            raise ValueError(
+                f"Existing study has a trial limit of {stored_limit}. Set tuning.trials={stored_limit}."
+            )
         if isinstance(sampler, optuna.samplers.TPESampler):
             _configure_tpe_start(study, search, starting_params, config, parallel, n_startup_trials)
     if storage is None:
@@ -316,12 +352,6 @@ def tune(config, *, output_dir=None):
             raise
         return summary["best_value"]
 
-    if not isinstance(sampler, optuna.samplers.GridSampler) or not sampler.is_exhausted(study):
-        study.optimize(
-            objective,
-            n_trials=options["trials"],
-            timeout=options["timeout"],
-            catch=trial_errors,
-        )
+    _run_trials(study, objective, output, parallel, trial_limit, options["timeout"], trial_errors)
     with _study_lock(output, parallel):
         return _export_study(study, output, config, identity, search, parallel)

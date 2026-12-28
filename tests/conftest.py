@@ -6,11 +6,27 @@ import torch
 
 from src.config import compose
 from src.data import PreparedDataset, prepare
+from src.training import run_training
 
 
 @pytest.fixture(scope="session", autouse=True)
 def cpu_threads():
     torch.set_num_threads(1)
+
+
+@pytest.fixture
+def trial_clock(monkeypatch):
+    """Advance the study's timeout by one second per finished trial."""
+    now = 0
+
+    def train_and_advance(*args, **kwargs):
+        nonlocal now
+        summary = run_training(*args, **kwargs)
+        now += 1
+        return summary
+
+    monkeypatch.setattr("src.tuning.monotonic", lambda: now)
+    monkeypatch.setattr("src.tuning.run_training", train_and_advance)
 
 
 @pytest.fixture

@@ -9,11 +9,12 @@ from src.data import PreparedDataset
 from src.tuning import tune
 
 
-def test_trial_index_links_to_trials_across_output_directories(make_config, tmp_path):
+def test_trial_index_links_to_trials_across_output_directories(make_config, tmp_path, trial_clock):
     config = make_config("itemknn")
     config["tuning"].update(
         sampler="grid",
-        trials=1,
+        trials=2,
+        timeout=1,
         parallel_mode=False,
         storage=f"sqlite:///{tmp_path}/study.db",
         space={"model.neighbors": {"type": "categorical", "choices": [1, 2]}},

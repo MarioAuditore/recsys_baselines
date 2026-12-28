@@ -313,7 +313,7 @@ python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
   tuning.study_name=ml1m_sasrec_tpe
 ```
 
-TPE starts sampling adaptively after 100 completed trials in the study. Set `tuning.n_startup_trials` to change this threshold. On a fresh study, the 20-trial example stays in the startup phase. The default budget is 1,000 trials per worker. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. This uses one trial from the budget. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
+TPE starts sampling adaptively after 100 completed trials in the study. Set `tuning.n_startup_trials` to change this threshold. On a fresh study, the 20-trial example stays in the startup phase. The default budget is **1,000 total trial attempts per study**. A trial uses a slot as soon as a worker claims it, including trials that later fail or are interrupted. A fresh study enqueues the resolved training preset as trial 0 when its tuned values fit the search space. The CLI warns and samples from the configured space when a preset value falls outside it. Use `tuning.enqueue_default=false` to disable the starting trial. [TPE defaults](configs/optuna/tpe.yaml)
 
 If you started a study with Optuna pruning enabled, choose a new study name for the current training protocol.
 
@@ -342,7 +342,7 @@ The search tries balanced `(n_buckets, bucket_size_x)` pairs of `(117, 117)` and
 
 ### Run trials in parallel
 
-Parallel mode is on by default and uses a persistent journal on Linux and macOS. Start with one worker and add more by launching the same search in separate terminals or jobs on the same machine. Each worker uses the same preset, dataset, study name, and output directory. With two CUDA GPUs, give each worker a GPU using `CUDA_VISIBLE_DEVICES`.
+Parallel mode is on by default and uses a persistent journal on Linux and macOS. Start with one worker and add more by launching the same search in separate terminals or Slurm tasks. Use the same preset, dataset, study name, output directory, and `tuning.trials` on every worker. For tasks on different nodes, put the study directory on a shared filesystem with cross-node file locking. With two local CUDA GPUs, give each worker a GPU using `CUDA_VISIBLE_DEVICES`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
@@ -354,7 +354,7 @@ CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
   tuning.study_name=ml1m_sasrec_parallel
 ```
 
-The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization)
+These two commands share a budget of **10 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization)
 
 Journal-backed studies keep `study.journal`, `trial_<number>/` checkpoints, and the `best.yaml`, `study.json`, and `trials.csv` exports together under `optuna_outputs/<study_name>/`. Workers refresh the exports as they finish. Pass `output.dir` to choose another parent folder for the study. Use a distinct study name for each experiment in that folder, or omit `tuning.study_name` to let the project generate a name.
 
@@ -372,7 +372,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080). [Optuna Dashboard installat
 
 ### Resume a study and use the winner
 
-Repeat the worker command with the same study name, output directory, and experiment settings to continue the search. `tuning.trials` sets how many trials that invocation can add. For a journal in the previous layout, set `output.dir` to the parent of the study folder, for example `output.dir=optuna_outputs/<run_name>/tuning/parallel`.
+Repeat the worker command with the same study name, output directory, experiment settings, and trial limit. The limit is stored in the study and workers can claim the remaining slots. A study created before the shared limit was introduced adopts the limit from the first resumed run and counts its existing attempts. If the study has already reached or exceeded the limit, the command refreshes the exports with the existing trials. For a journal in the previous layout, set `output.dir` to the parent of the study folder, for example `output.dir=optuna_outputs/<run_name>/tuning/parallel`.
 
 A worker that receives `SIGTERM` during a trial records that trial as failed before exiting. Restart the worker to continue from the same journal.
 

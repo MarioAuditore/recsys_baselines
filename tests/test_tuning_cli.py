@@ -215,7 +215,7 @@ def test_filtered_preset_cli_accepts_config_dir_with_equals(tmp_path, cutoff):
     assert resolved.preparation.min_rating == (4 if cutoff is None else cutoff)
 
 
-def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch):
+def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch, trial_clock):
     startup_counts = []
 
     class RecordingTPE(TPESampler):
@@ -242,7 +242,8 @@ def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch):
         for name, spec in group.items()
     }
     cfg["tuning"].update(
-        trials=1,
+        trials=2,
+        timeout=1,
         parallel_mode=False,
         study_name="test_study",
         storage=f"sqlite:///{tmp_path}/study.db",
@@ -257,6 +258,7 @@ def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch):
     second = tune(cfg)
     assert startup_counts == [100, 100, 100]
     assert first["identity"] == second["identity"]
+    assert first["trial_limit"] == second["trial_limit"] == 2
     assert len(first["trials"]) == 1 and len(second["trials"]) == 2
     assert first["trials"][0]["params"] != second["trials"][1]["params"]
     assert set(second["best_params"]) == set(legacy_space)
@@ -272,7 +274,7 @@ def test_optuna_resume_and_export(make_config, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Parallel mode uses POSIX file locking")
-def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, monkeypatch):
+def test_parallel_tpe_cli_respects_study_budget(prepared, tmp_path, monkeypatch):
     dataset, _ = prepared
     monkeypatch.chdir(tmp_path)
     arguments = [
@@ -285,13 +287,15 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
         "training.epochs=1",
         "training.max_batches=1",
         "tuning.study_name=shared",
+        "tuning.trials=5",
     ]
     output = tmp_path / "optuna_outputs/shared"
-    _cli("tune", *arguments, "tuning.trials=1")
+    _cli("tune", *arguments, "tuning.timeout=0")
     assert (output / "study.journal").is_file()
     first = json.loads((output / "study.json").read_text())
-    assert [trial["number"] for trial in first["trials"]] == [0]
-    command = [sys.executable, "-m", "src.tune", *arguments, "tuning.trials=2"]
+    assert first["trial_limit"] == 5
+    assert [(trial["number"], trial["state"]) for trial in first["trials"]] == [(0, "WAITING")]
+    command = [sys.executable, "-m", "src.tune", *arguments]
     workers = [
         subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         for _ in range(2)
@@ -308,7 +312,7 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
 
     summary = json.loads((output / "study.json").read_text())
     assert [trial["number"] for trial in summary["trials"]] == [0, 1, 2, 3, 4]
-    assert summary["trials"][0] == first["trials"][0]
+    assert summary["trial_limit"] == 5
     assert all(trial["state"] == "COMPLETE" for trial in summary["trials"])
     starting = summary["trials"][0]["params"]
     assert starting["model.embedding_dim"] == 32
@@ -327,8 +331,18 @@ def test_default_tpe_cli_continues_with_additional_workers(prepared, tmp_path, m
     )
     assert (output / "trial_0/best.pt").is_file()
 
+    _cli("tune", *arguments)
+    resumed = json.loads((output / "study.json").read_text())
+    assert resumed == summary
+
+    different_limit = subprocess.run(
+        [*command, "tuning.trials=6"], capture_output=True, text=True, timeout=90
+    )
+    assert different_limit.returncode != 0
+    assert "Existing study has a trial limit of 5" in different_limit.stderr
+
     incompatible = subprocess.run(
-        [sys.executable, "-m", "src.tune", *arguments, "max_seq_length=8", "tuning.trials=1"],
+        [*command, "max_seq_length=8"],
         capture_output=True,
         text=True,
         timeout=90,
