@@ -1,5 +1,0 @@
-# @package _global_
-defaults:
-- /datasets/yambda50m_listens/sasrec
-- /optuna: sce_grid
-- _self_

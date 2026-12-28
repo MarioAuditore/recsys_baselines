@@ -164,31 +164,44 @@ def tune(config, *, output_dir=None):
     space = options.get("space")
     if not space:
         raise ValueError(
-            "Empty tuning.space; select a search preset such as -cn ml1m.tuning.sasrec_grid"
+            "Empty tuning.space; select a search preset such as -cn ml1m.tuning.sasrec"
         )
     if not isinstance(space, dict):
         raise ValueError("tuning.space must be a mapping")
+    loss = config["model"]["loss"] or {}
+    sce_space = options.get("sce_space")
+    if sce_space and loss.get("name") == "sce":
+        space = OmegaConf.to_container(OmegaConf.merge(sce_space, space))
     search = {}
     starting_params = {}
+    field_values = {}
     missing = object()
+    fixed_fields = {"model.name", "model.loss.name", "training.validate"}
     for key, spec in _search_specs(space):
-        if key in search:
-            raise ValueError(f"Duplicate tuning parameter: {key}")
-        if not key.startswith(("model.", "training.")) or key in {
-            "model.name",
-            "model.loss.name",
-            "training.validate",
-        }:
-            raise ValueError(f"Tuning cannot vary this field: {key}")
-        value = config
-        for part in key.split("."):
-            value = value.get(part, missing) if isinstance(value, dict) else missing
-        if value is missing or isinstance(value, (dict, list)):
-            raise ValueError(f"Tuning parameter must be an existing scalar field: {key}")
-        if key.startswith("training.") and config["model"]["loss"] is None:
-            raise ValueError(f"Analytic models do not use training hyperparameters: {key}")
+        linked = spec.get("also_set")
+        fields = (key,) if linked is None else (key, linked)
+        for field in fields:
+            if (
+                not isinstance(field, str)
+                or not field.startswith(("model.", "training."))
+                or field in fixed_fields
+            ):
+                raise ValueError(f"Tuning cannot vary this field: {field}")
+            if field in field_values:
+                raise ValueError(f"Duplicate tuning parameter: {field}")
+            value = config
+            for part in field.split("."):
+                value = value.get(part, missing) if isinstance(value, dict) else missing
+            if value is missing or isinstance(value, (dict, list)):
+                raise ValueError(f"Tuning parameter must be an existing scalar field: {field}")
+            if field.startswith("training.") and config["model"]["loss"] is None:
+                raise ValueError(f"Analytic models do not use training hyperparameters: {field}")
+            field_values[field] = value
         search[key] = spec
-        starting_params[key] = value
+        starting_params[key] = field_values[key]
+        # A preset with unequal field values cannot be represented by the sampled parameter.
+        if linked is not None and field_values[key] != field_values[linked]:
+            starting_params[key] = missing
     if options["sampler"] == "grid":
         if any(spec["type"] != "categorical" for spec in search.values()):
             raise ValueError("Grid spaces require categorical choices for every parameter")
@@ -279,11 +292,13 @@ def tune(config, *, output_dir=None):
                 value = trial.suggest_categorical(key, spec["choices"])
             elif kind in ("int", "float"):
                 method = trial.suggest_int if kind == "int" else trial.suggest_float
-                kwargs = {k: v for k, v in spec.items() if k != "type"}
+                kwargs = {k: v for k, v in spec.items() if k not in {"type", "also_set"}}
                 value = method(key, **kwargs)
             else:
                 raise ValueError(f"Unknown search type {kind}")
             OmegaConf.update(cfg, key, value, merge=False)
+            if linked := spec.get("also_set"):
+                OmegaConf.update(cfg, linked, value, merge=False)
         cfg.output.dir = str(output / f"trial_{trial.number}")
         cfg.output.overwrite = False
         cfg.run_name = f"{config['run_name']}_trial{trial.number}"

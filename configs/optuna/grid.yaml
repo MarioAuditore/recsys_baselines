@@ -1,6 +1,0 @@
-# @package tuning
-defaults:
-- tpe
-- _self_
-sampler: grid
-trials: 4

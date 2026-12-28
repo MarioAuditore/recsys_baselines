@@ -33,4 +33,4 @@ jobs:
           assert compose()["dataset"]["name"] == "ml1m"
           PY
           python -m src.train -cn ml1m.sasrec --cfg job --resolve > /dev/null
-          python -m src.tune -cn ml1m.tuning.sasrec_grid --cfg job --resolve > /dev/null
+          python -m src.tune -cn ml1m.tuning.sasrec --cfg job --resolve > /dev/null

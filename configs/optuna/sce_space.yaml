@@ -1,0 +1,13 @@
+# @package tuning.space
+model:
+  loss:
+    n_buckets:
+      type: categorical
+      choices: [117, 202]
+      also_set: model.loss.bucket_size_x
+    bucket_size_y:
+      type: categorical
+      choices: [64, 256, 512]
+    mix_x:
+      type: categorical
+      choices: [false, true]

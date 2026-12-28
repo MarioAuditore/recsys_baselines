@@ -214,7 +214,7 @@ SASRec CE/SCE, LightGCN, and UltraGCN were smoke-tested on an M1 Pro with PyTorc
 
 ### Set or inspect hyperparameters
 
-Edit the chosen hyperparameters in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. Each neural preset declares its loss and loss parameters under `model.loss` and inherits shared model settings. Neural models share a training batch size of 128 from [`general.yaml`](configs/general.yaml). To change one run, pass `key=value` overrides.
+Edit the chosen hyperparameters in a [fixed training preset](configs/datasets/ml1m/sasrec.yaml) to save values for future runs. Each neural preset declares its loss and loss parameters under `model.loss` and inherits shared model settings. Neural models share a training batch size of 512 from [`general.yaml`](configs/general.yaml). To change one run, pass `key=value` overrides.
 
 Set `max_seq_length` in the dataset's [`dataset.yaml`](configs/datasets/ml1m/dataset.yaml) to change the history length for all its models. Training and tuning presets inherit this value. Pass an override such as `max_seq_length=50` for one run.
 
@@ -303,7 +303,9 @@ Start a new training run or Optuna study to use the extra target event with SASR
 
 ### Start a TPE search
 
-Use `-cn <dataset>.tuning.<search>`. Each trial runs the standard training loop and returns its best validation score. The loop stops at `training.epochs` or after `training.patience` consecutive epochs without validation improvement. Optuna records the validation score at each epoch for the dashboard. Evaluate the selected configuration on test after tuning.
+Use `-cn <dataset>.tuning.<model>` to search the model's full configured space. Each trial runs the standard training loop and returns its best validation score. The loop stops at `training.epochs` or after `training.patience` consecutive epochs without validation improvement. Optuna records the validation score at each epoch for the dashboard. Evaluate the selected configuration on test after tuning.
+
+Tuning presets are available for `sasrec`, `lightgcn`, `ultragcn`, `itemknn`, and `puresvd`.
 
 ```bash
 python -m src.tune -cn ml1m.tuning.sasrec runtime=cpu \
@@ -315,7 +317,7 @@ TPE starts sampling adaptively after 100 completed trials in the study. Set `tun
 
 If you started a study with Optuna pruning enabled, choose a new study name for the current training protocol.
 
-### Change the search space or run a grid
+### Change the search space
 
 Search presets under each dataset's [`tuning/`](configs/datasets/ml1m/tuning/) folder combine the fixed training preset with a [shared search space](configs/optuna/). Dataset-specific search ranges are set in the corresponding tuning preset. SASRec uses the [CREATE search space](configs/optuna/sasrec_space.yaml) for embedding size, layers, attention heads, feed-forward width, dropout, and learning rate. Set `training.batch_size` to use a different fixed value throughout a study. When resuming an existing study, use the batch size it started with.
 
@@ -327,22 +329,16 @@ python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
 
 Override a field in `tuning.space` when you want to change what Optuna samples. Choose a new study name for a changed search space or fixed batch size.
 
-The MovieLens SASRec grid evaluates four combinations of learning rate and dropout.
+### Tune SASRec and SCE together
+
+When the resolved loss is SCE, each `tuning.sasrec` trial chooses the architecture, learning rate, and SCE settings together and scores the combination on validation data.
 
 ```bash
-python -m src.tune -cn ml1m.tuning.sasrec_grid
+python -m src.tune -cn amazon_beauty.tuning.sasrec runtime=cuda \
+  tuning.study_name=amazon_beauty_sasrec_balanced
 ```
 
-Grid presets use categorical choices for every search parameter. Random and MostPopular have no tuning presets.
-
-### Tune the Yambda SCE loss
-
-```bash
-python -m src.tune -cn yambda50m_listens.tuning.sce_grid runtime=cuda \
-  training.epochs=10 tuning.study_name=yambda_listens_sce_grid
-```
-
-The [six-trial loss grid](configs/optuna/sce_grid.yaml) holds the SASRec architecture and learning rate fixed. It pairs 64, 256, or 512 candidate items per bucket with Mix off or on. The training presets use CREATE's 202 buckets and 202 positions per bucket. The same grid is available as `yambda50m_likes.tuning.sce_grid` and `yambda_50m_listens_filter.tuning.sce_grid`. [Mezentsev et al., *Scalable Cross-Entropy Loss*, RecSys 2024, §4.2](https://arxiv.org/pdf/2409.18721#page=6)
+The search tries balanced `(n_buckets, bucket_size_x)` pairs of `(117, 117)` and `(202, 202)`. The first pair applies the paper's balanced sizing rule to roughly 3,400 supervised positions per batch, estimated for Beauty and Clothing at batch size 512. The second matches the training preset. Optuna records the shared value as `model.loss.n_buckets`, and the saved configs record both fields. The search also varies `bucket_size_y` over 64, 256, and 512 and `mix_x` over false and true. Use `tuning.sce_space.model.loss` to override the choices. [SCE search space](configs/optuna/sce_space.yaml) · [Mezentsev et al., *Scalable Cross-Entropy Loss*, RecSys 2024, §4.2](https://arxiv.org/pdf/2409.18721#page=6)
 
 ### Run trials in parallel
 
@@ -358,7 +354,7 @@ CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
   tuning.study_name=ml1m_sasrec_parallel
 ```
 
-The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. In parallel grid searches, Optuna can evaluate a combination more than once. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization) · [GridSampler behavior](https://optuna.readthedocs.io/en/v4.9.0/reference/samplers/generated/optuna.samplers.GridSampler.html)
+The trial budget applies to each worker. These two commands run up to **20 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization)
 
 Journal-backed studies keep `study.journal`, `trial_<number>/` checkpoints, and the `best.yaml`, `study.json`, and `trials.csv` exports together under `optuna_outputs/<study_name>/`. Workers refresh the exports as they finish. Pass `output.dir` to choose another parent folder for the study. Use a distinct study name for each experiment in that folder, or omit `tuning.study_name` to let the project generate a name.
 

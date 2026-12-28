@@ -51,6 +51,7 @@ def _cli(action, *arguments, env=None):
 )
 def test_every_experiment_composes(dataset, max_seq_length, sasrec_loss):
     source = compose(config_name=f"{dataset}.dataset")
+    general = OmegaConf.load(Path(__file__).parents[1] / "configs/general.yaml")
     assert source["dataset"]["name"] == dataset
     assert source["max_seq_length"] == max_seq_length
     models = (
@@ -68,7 +69,7 @@ def test_every_experiment_composes(dataset, max_seq_length, sasrec_loss):
         assert cfg["model"]["name"] == model
         assert cfg["max_seq_length"] == max_seq_length
         assert cfg["training"]["epochs"] == 1000 and cfg["training"]["patience"] == 100
-        assert cfg["training"]["batch_size"] == 128
+        assert cfg["training"]["batch_size"] == general.training.batch_size
         assert not cfg.get("tuning", {}).get("space")
         if model not in {"random", "mostpopular"}:
             search = compose(config_name=f"{dataset}.tuning.{model}")
@@ -89,27 +90,15 @@ def test_every_experiment_composes(dataset, max_seq_length, sasrec_loss):
                 ), key
             if model == "sasrec":
                 assert cfg["model"]["loss"]["name"] == sasrec_loss
-                grid = compose(config_name=f"{dataset}.tuning.sasrec_grid")
-                assert grid["model"]["loss"] == cfg["model"]["loss"]
-                assert search["tuning"]["enqueue_default"]
-                assert set(search["tuning"]["space"]["training"]) == {"learning_rate"}
-                assert "loss" not in search["tuning"]["space"]["model"]
-                for key, spec in _search_specs(search["tuning"]["space"]):
-                    assert _in_search_space(OmegaConf.select(resolved, key), spec), key
-                if dataset.startswith("yambda"):
-                    grid = compose(config_name=f"{dataset}.tuning.sce_grid")
-                    assert grid["model"] == cfg["model"]
-                    assert grid["training"] == cfg["training"]
-                    assert grid["tuning"]["sampler"] == "grid"
-                    assert grid["tuning"]["trials"] == 6
-                    assert grid["tuning"]["space"] == {
-                        "model": {
-                            "loss": {
-                                "bucket_size_y": {"type": "categorical", "choices": [64, 256, 512]},
-                                "mix_x": {"type": "categorical", "choices": [False, True]},
-                            }
-                        }
-                    }
+                tuning = search["tuning"]
+                assert tuning["enqueue_default"]
+                assert set(tuning["space"]["training"]) == {"learning_rate"}
+                spaces = [tuning["space"]]
+                if sasrec_loss == "sce":
+                    spaces.append(tuning["sce_space"])
+                for space in spaces:
+                    for key, spec in _search_specs(space):
+                        assert _in_search_space(OmegaConf.select(resolved, key), spec), key
 
 
 def test_sasrec_training_values_are_independent_of_the_search_space():
@@ -142,7 +131,8 @@ def test_sasrec_training_values_are_independent_of_the_search_space():
     }
 
 
-def test_yambda_sce_grid_visits_each_loss_combination(prepared, tmp_path):
+@pytest.mark.parametrize(("dataset_name", "use_sce"), [("amazon_beauty", True), ("ml1m", False)])
+def test_sasrec_tpe_tunes_loss_when_using_sce(prepared, tmp_path, dataset_name, use_sce):
     dataset, _ = prepared
     config = compose(
         [
@@ -151,27 +141,30 @@ def test_yambda_sce_grid_visits_each_loss_combination(prepared, tmp_path):
             "training.max_batches=1",
             "tuning.parallel_mode=false",
             "tuning.storage=null",
+            "tuning.trials=2",
         ],
-        config_name="yambda50m_listens.tuning.sce_grid",
+        config_name=f"{dataset_name}.tuning.sasrec",
     )
     config["dataset"]["path"] = str(dataset.path)
-    config["output"]["dir"] = str(tmp_path / "sce")
+    config["output"]["dir"] = str(tmp_path / "study")
     result = tune(config)
-    trials = result["trials"]
-    assert len(trials) == 6
-    assert all(trial["state"] == "COMPLETE" for trial in trials)
-    assert {
-        (trial["params"]["model.loss.bucket_size_y"], trial["params"]["model.loss.mix_x"])
-        for trial in trials
-    } == {(size, mix) for size in (64, 256, 512) for mix in (False, True)}
-    assert all(
-        set(trial["params"]) == {"model.loss.bucket_size_y", "model.loss.mix_x"} for trial in trials
-    )
-    assert OmegaConf.load(result["best_config"]).model.loss == {
-        **config["model"]["loss"],
-        "bucket_size_y": result["best_params"]["model.loss.bucket_size_y"],
-        "mix_x": result["best_params"]["model.loss.mix_x"],
-    }
+    tuning = config["tuning"]
+    expected = dict(_search_specs(tuning["space"]))
+    if use_sce:
+        expected.update(_search_specs(tuning["sce_space"]))
+        assert expected["model.loss.n_buckets"]["choices"] == [117, 202]
+        assert result["trials"][0]["params"]["model.loss.n_buckets"] == 202
+    assert len(result["trials"]) == 2
+    for trial in result["trials"]:
+        assert trial["state"] == "COMPLETE"
+        assert trial["params"].keys() == expected.keys()
+        assert all(_in_search_space(value, expected[key]) for key, value in trial["params"].items())
+    exported = OmegaConf.load(result["best_config"])
+    for key, value in result["best_params"].items():
+        assert OmegaConf.select(exported, key) == value
+    assert exported.model.loss.name == config["model"]["loss"]["name"]
+    if use_sce:
+        assert exported.model.loss.n_buckets == exported.model.loss.bucket_size_x
 
 
 @pytest.mark.parametrize(
@@ -396,7 +389,14 @@ def test_tuning_sigterm_finalizes_active_trial(prepared, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "key", ["model.dropuot", "model.loss[name]", "training.validate", "max_seq_length"]
+    "key",
+    [
+        "model.dropuot",
+        "model.loss[name]",
+        "model.loss.bucket_size_x",
+        "training.validate",
+        "max_seq_length",
+    ],
 )
 def test_tuning_rejects_invalid_parameters_before_loading_data(key):
     cfg = compose(["dataset.path=unused"], config_name="amazon_beauty.tuning.sasrec")
@@ -447,28 +447,41 @@ def test_independent_cli_checkpoint_modes(prepared, tmp_path):
     assert list((tmp_path / "report").glob("*.png"))
 
 
-def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path, monkeypatch):
+def test_dotted_tuning_cli_exports_a_trainable_config(prepared, tmp_path, monkeypatch):
     dataset, _ = prepared
     monkeypatch.chdir(tmp_path)
-    study_output = "outputs/sasrec_ml1m_seed42/tuning/parallel"
-    study_path = tmp_path / study_output / "sasrec_grid"
+    study_output = "custom_studies"
+    study_path = tmp_path / study_output / "sasrec_joint"
 
     _cli(
         "tune",
-        "--config-name=ml1m.tuning.sasrec_grid",
+        "--config-name=amazon_beauty.tuning.sasrec",
         "runtime=cpu_smoke",
         f"dataset.path={dataset.path}",
         f"output.dir={study_output}",
         "training.epochs=1",
         "training.max_batches=1",
-        "model.embedding_dim=8",
-        "model.heads=2",
-        "tuning.study_name=sasrec_grid",
+        "tuning.trials=2",
+        "tuning.study_name=sasrec_joint",
+        "tuning.enqueue_default=false",
+        "tuning.sce_space.model.loss.n_buckets.choices=[117]",
     )
     index = json.loads((study_path / "study.json").read_text())
-    assert len(index["trials"]) == 4
+    assert len(index["trials"]) == 2
     best = OmegaConf.load(study_path / "best.yaml")
     assert best.model.name == "sasrec"
+    assert best.model.loss.name == "sce"
+    assert best.model.loss.n_buckets == best.model.loss.bucket_size_x == 117
+    with (study_path / "trials.csv").open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            trial = OmegaConf.load(study_path / row["config_path"])
+            assert (
+                trial.model.loss.n_buckets
+                == trial.model.loss.bucket_size_x
+                == int(row["model.loss.n_buckets"])
+            )
+    assert best.model.loss.bucket_size_y == index["best_params"]["model.loss.bucket_size_y"]
+    assert best.model.loss.mix_x == index["best_params"]["model.loss.mix_x"]
     assert best.model.dropout == index["best_params"]["model.dropout"]
     assert best.training.learning_rate == index["best_params"]["training.learning_rate"]
 
@@ -484,17 +497,10 @@ def test_dotted_grid_cli_exports_a_trainable_config(prepared, tmp_path, monkeypa
     )
     assert (run / "best.pt").is_file()
     config = OmegaConf.load(run / "config.yaml")
-    assert config.seed == 43 and config.model.dropout == best.model.dropout
+    assert config.seed == 43 and config.model == best.model
 
 
 def test_grid_search_visits_configured_values(make_config, tmp_path):
-    profile = compose(config_name="ml1m.tuning.sasrec_grid")["tuning"]
-    assert profile["storage"] == "sqlite:///optuna_outputs/optuna.db"
-    assert profile["space"] == {
-        "training": {"learning_rate": {"type": "categorical", "choices": [0.001, 0.003]}},
-        "model": {"dropout": {"type": "categorical", "choices": [0.1, 0.2]}},
-    }
-
     cfg = make_config("itemknn", suffix="grid")
     cfg["tuning"].update(
         sampler="grid",

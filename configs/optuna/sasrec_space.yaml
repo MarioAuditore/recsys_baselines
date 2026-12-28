@@ -1,4 +1,7 @@
 # @package tuning.space
+defaults:
+- sce_space@_global_.tuning.sce_space
+- _self_
 model:
   embedding_dim:
     type: categorical

@@ -1,6 +1,0 @@
-# @package _global_
-defaults:
-- /datasets/amazon_sports/sasrec
-- /optuna: grid
-- /optuna/sasrec_grid_space
-- _self_

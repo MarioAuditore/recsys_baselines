@@ -1,6 +1,0 @@
-# @package _global_
-defaults:
-- /datasets/ml1m_filter/sasrec
-- /optuna: grid
-- /optuna/sasrec_grid_space
-- _self_

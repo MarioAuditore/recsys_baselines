@@ -7,10 +7,10 @@ defaults:
 model:
   embedding_dim: 64
   heads: 2
-  blocks: 3
+  blocks: 2
   dim_feedforward: 128
-  dropout: 0.2
+  dropout: 0.1
   loss:
     name: ce
 training:
-  learning_rate: 0.0025367616568376
+  learning_rate: 0.0004376718954018874

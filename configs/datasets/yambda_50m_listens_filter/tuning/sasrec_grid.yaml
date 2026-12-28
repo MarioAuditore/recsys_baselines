@@ -1,6 +1,0 @@
-# @package _global_
-defaults:
-- /datasets/yambda_50m_listens_filter/sasrec
-- /optuna: grid
-- /optuna/sasrec_grid_space
-- _self_
