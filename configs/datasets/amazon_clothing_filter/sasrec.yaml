@@ -11,6 +11,10 @@ model:
   dim_feedforward: 64
   dropout: 0.4
   loss:
-    name: ce
+    name: sce
+    n_buckets: 202
+    bucket_size_x: 202
+    bucket_size_y: 256
+    mix_x: false
 training:
   learning_rate: 0.0028696855019972

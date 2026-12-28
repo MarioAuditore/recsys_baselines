@@ -195,7 +195,7 @@ This command uses the full prepared MovieLens 1M split. Use `-cn <dataset>.<mode
 
 | Preset suffix | Model |
 | --- | --- |
-| `sasrec` | SASRec with Scalable Cross-Entropy (SCE) on Yambda and full-catalog cross-entropy (CE) elsewhere |
+| `sasrec` | SASRec with Scalable Cross-Entropy (SCE) on Yambda, Amazon Beauty, and Amazon Clothing. Amazon Sports and MovieLens 1M use full-catalog cross-entropy (CE). Filtered presets use the same loss as their base dataset. |
 | `lightgcn` | LightGCN with Bayesian Personalized Ranking (BPR) |
 | `ultragcn` | UltraGCN with user–item and item–item constraints |
 | `random`, `mostpopular` | Random scores or popularity by interaction count |
@@ -240,7 +240,7 @@ The [general config](configs/general.yaml) sets a **1,000-epoch budget** and **1
 | --- | --- |
 | `best.pt` | Best validation checkpoint, or latest checkpoint when validation is off |
 | `last.pt` | Latest checkpoint with state for resuming neural training |
-| `config.yaml` | Resolved run settings |
+| `config.yaml` | Resolved run settings. `src.train` also prints this YAML at the end of the run. |
 | `validation.jsonl` | Per-epoch loss, optimizer steps, metrics, and query counts |
 | `summary.json` | Selected epoch, validation score, and checkpoint paths |
 

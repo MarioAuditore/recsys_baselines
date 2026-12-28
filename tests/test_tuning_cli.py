@@ -34,22 +34,22 @@ def _cli(action, *arguments, env=None):
 
 
 @pytest.mark.parametrize(
-    ("dataset", "max_seq_length"),
+    ("dataset", "max_seq_length", "sasrec_loss"),
     [
-        ("ml1m", 100),
-        ("amazon_beauty", 50),
-        ("amazon_clothing", 50),
-        ("amazon_sports", 50),
-        ("yambda50m_listens", 100),
-        ("yambda50m_likes", 100),
-        ("ml1m_filter", 100),
-        ("amazon_beauty_filter", 50),
-        ("amazon_clothing_filter", 50),
-        ("amazon_sports_filter", 50),
-        ("yambda_50m_listens_filter", 100),
+        ("ml1m", 100, "ce"),
+        ("amazon_beauty", 50, "sce"),
+        ("amazon_clothing", 50, "sce"),
+        ("amazon_sports", 50, "ce"),
+        ("yambda50m_listens", 100, "sce"),
+        ("yambda50m_likes", 100, "sce"),
+        ("ml1m_filter", 100, "ce"),
+        ("amazon_beauty_filter", 50, "sce"),
+        ("amazon_clothing_filter", 50, "sce"),
+        ("amazon_sports_filter", 50, "ce"),
+        ("yambda_50m_listens_filter", 100, "sce"),
     ],
 )
-def test_every_experiment_composes(dataset, max_seq_length):
+def test_every_experiment_composes(dataset, max_seq_length, sasrec_loss):
     source = compose(config_name=f"{dataset}.dataset")
     assert source["dataset"]["name"] == dataset
     assert source["max_seq_length"] == max_seq_length
@@ -88,14 +88,15 @@ def test_every_experiment_composes(dataset, max_seq_length):
                     resolved, key
                 ), key
             if model == "sasrec":
-                is_yambda = dataset.startswith("yambda")
-                assert cfg["model"]["loss"]["name"] == ("sce" if is_yambda else "ce")
+                assert cfg["model"]["loss"]["name"] == sasrec_loss
+                grid = compose(config_name=f"{dataset}.tuning.sasrec_grid")
+                assert grid["model"]["loss"] == cfg["model"]["loss"]
                 assert search["tuning"]["enqueue_default"]
                 assert set(search["tuning"]["space"]["training"]) == {"learning_rate"}
                 assert "loss" not in search["tuning"]["space"]["model"]
                 for key, spec in _search_specs(search["tuning"]["space"]):
                     assert _in_search_space(OmegaConf.select(resolved, key), spec), key
-                if is_yambda:
+                if dataset.startswith("yambda"):
                     grid = compose(config_name=f"{dataset}.tuning.sce_grid")
                     assert grid["model"] == cfg["model"]
                     assert grid["training"] == cfg["training"]
