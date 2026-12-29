@@ -18,7 +18,8 @@ from optuna.trial import TrialState
 from src.artifacts import atomic_path, fingerprint, write_json
 from src.data import PreparedDataset
 from src.errors import InvalidHyperparameters
-from src.models.sasrec import SASREC_WINDOW_VERSION
+from src.models import resolve_model_class
+from src.models.sasrec import SASREC_WINDOW_VERSION, SASRec
 from src.training import run_training
 
 
@@ -205,7 +206,7 @@ def tune(config, *, output_dir=None):
     starting_params = {}
     field_values = {}
     missing = object()
-    fixed_fields = {"model.name", "model.loss.name", "training.validate"}
+    fixed_fields = {"model.name", "model._target_", "model.loss.name", "training.validate"}
     for key, spec in _search_specs(space):
         linked = spec.get("also_set")
         fields = (key,) if linked is None else (key, linked)
@@ -245,6 +246,7 @@ def tune(config, *, output_dir=None):
         )
     else:
         raise ValueError("sampler must be grid or tpe")
+    model_class = resolve_model_class(config["model"])
     dataset = PreparedDataset(config["dataset"]["path"])
     history = dataset.history(config["fit_split"], config["max_seq_length"], config["min_history"])
     # Check and cache validation data before any trial can run or fail.
@@ -265,7 +267,7 @@ def tune(config, *, output_dir=None):
         }
         | (
             {"sasrec_window_version": SASREC_WINDOW_VERSION}
-            if config["model"]["name"] == "sasrec"
+            if issubclass(model_class, SASRec)
             else {}
         )
     )

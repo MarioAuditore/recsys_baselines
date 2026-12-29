@@ -80,6 +80,19 @@ def test_legacy_sasrec_checkpoint_keeps_its_scoring_context(make_config, monkeyp
     assert evaluate_checkpoint(config) == record
 
 
+def test_sasrec_selected_by_target_keeps_its_report_context(make_config):
+    config = make_config()
+    config["model"].update(name="experimental_sasrec", _target_="src.models.sasrec.SASRec")
+    config["training"]["epochs"] = 1
+    config["checkpoint"] = run_training(config)["best_checkpoint"]
+    record = evaluate_checkpoint(config)
+
+    assert record["model"] == "experimental_sasrec"
+    assert record["sasrec_context"]["evaluation_context_length"] == config["max_seq_length"]
+    [group] = aggregate([record])
+    assert group["definition"]["sasrec_context"] == record["sasrec_context"]
+
+
 @pytest.mark.parametrize("hard_links", [True, False])
 def test_resume_restores_best_after_interrupted_publication(make_config, monkeypatch, hard_links):
     config = make_config()

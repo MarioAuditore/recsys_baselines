@@ -61,7 +61,9 @@ def group_key(record):
         "training": record["config"]["training"],
         "runtime": record.get("training_runtime", record["config"]["runtime"]),
     }
-    if record["model"] == "sasrec":
+    if "sasrec_context" in record or (
+        record["model"] == "sasrec" and "_target_" not in record["config"]["model"]
+    ):
         definition["sasrec_context"] = record.get("sasrec_context", {})
     return definition
 
@@ -173,7 +175,7 @@ def _setup_fields(group):
             (f"training.{key}", definition["training"].get(key)) for key in _TRAINING_SETUP
         )
         fields["training.runtime"] = definition["runtime"]
-    if group["model"] == "sasrec":
+    if "sasrec_context" in definition:
         context = definition["sasrec_context"]
         for key in ("training_window_version", "evaluation_context_length"):
             fields[f"sasrec_context.{key}"] = context.get(key, "unknown")

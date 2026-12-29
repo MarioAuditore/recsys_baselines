@@ -8,7 +8,6 @@ from torch.nn import functional as F
 from src.losses import scalable_cross_entropy
 from src.models import _MODEL_CLASSES, build_model
 from src.models.neighbors import item_neighbors
-from src.training import evaluate_checkpoint, run_training
 
 
 @pytest.mark.parametrize("name", ["sasrec", "yambda50m_listens.sasrec", "lightgcn", "ultragcn"])
@@ -18,7 +17,10 @@ def test_neural_losses_and_checkpoint(prepared, make_config, name):
     cfg = make_config(name)
     model = build_model(history, cfg["model"])
     batch = next(model.training_batches(history, 3))
-    loss = model.loss(*batch)
+    objective_name = "next_item_loss" if cfg["model"]["name"] == "sasrec" else "objective"
+    with patch.object(model, objective_name, wraps=getattr(model, objective_name)) as objective:
+        loss = model.loss(*batch)
+        objective.assert_called_once()
     assert torch.isfinite(loss)
     loss.backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
@@ -45,38 +47,19 @@ def test_graph_model_factory_accepts_mps(prepared, make_config, name):
     transfer.assert_called_once_with(model, "mps")
 
 
-def test_new_neural_model_supplies_its_own_batches(make_config, monkeypatch):
-    class TrainablePopularity(torch.nn.Module):
-        def __init__(self, history, config):
-            super().__init__()
-            self.item_scores = torch.nn.Parameter(torch.zeros(history.n_items))
-
-        def training_batches(self, history, batch_size, target_start=None):
-            items = history.events.item_id.to_numpy()[:batch_size]
-            yield (torch.as_tensor(items, device=self.item_scores.device),)
-
-        def loss(self, items):
-            return -self.item_scores.log_softmax(dim=0)[items].mean()
-
-        def prepare_scoring(self, history):
-            self.eval()
-
-        def encode(self, users, history):
-            return users
-
-        def score(self, users, items):
-            return self.item_scores[items].expand(len(users), -1)
-
-    monkeypatch.setitem(_MODEL_CLASSES, "trainable_popularity", TrainablePopularity)
-    config = make_config()
-    config["model"] = {"name": "trainable_popularity", "loss": {"name": "ce"}}
-    config["training"]["epochs"] = 1
-    summary = run_training(config)
-    config["checkpoint"] = summary["best_checkpoint"]
-    result = evaluate_checkpoint(config)
-    assert result["model"] == "trainable_popularity"
-    assert result["support"]["n_queries"] > 0
-    assert result["metrics"]["ndcg@3"] is not None
+@pytest.mark.parametrize(
+    ("target", "message"),
+    [
+        (None, "dotted Python class path"),
+        ("unknown_recommenders.CustomModel", "Could not resolve model._target_"),
+        ("torch.zeros", "Could not resolve model._target_"),
+        ("pathlib.Path", "must extend torch.nn.Module or Baseline"),
+        ("torch.nn.Identity", "is missing methods"),
+    ],
+)
+def test_invalid_model_target_has_a_clear_error(target, message):
+    with pytest.raises(ValueError, match=message):
+        build_model(None, {"name": "sasrec", "_target_": target})
 
 
 @pytest.mark.parametrize(("model_length", "context_limit"), [(4, 4), (100, 8), (None, 8)])

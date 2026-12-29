@@ -8,6 +8,7 @@ import time
 from copy import deepcopy
 from pathlib import Path
 from re import escape
+from textwrap import dedent
 
 import pytest
 from omegaconf import OmegaConf
@@ -31,6 +32,111 @@ def _cli(action, *arguments, env=None):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return proc.stdout
+
+
+def test_external_model_cli_train_resume_evaluate_and_tune(prepared, tmp_path):
+    dataset, _ = prepared
+    target = "research_recommenders.TrainablePopularity"
+    (tmp_path / "research_recommenders.py").write_text(
+        dedent("""
+        import torch
+
+
+        class TrainablePopularity(torch.nn.Module):
+            def __init__(self, history, config):
+                super().__init__()
+                assert "_target_" not in config
+                self.scale = config["scale"]
+                self.item_scores = torch.nn.Parameter(torch.zeros(history.n_items))
+
+            def training_batches(self, history, batch_size, target_start=None, *, target_mask=None):
+                items = history.events.item_id.to_numpy()[:batch_size]
+                yield (torch.as_tensor(items, device=self.item_scores.device),)
+
+            def loss(self, items):
+                return -(self.scale * self.item_scores).log_softmax(dim=0)[items].mean()
+
+            def prepare_scoring(self, history):
+                self.eval()
+
+            def encode(self, users, history):
+                return users
+
+            def score(self, users, items):
+                return self.item_scores[items].expand(len(users), -1)
+    """)
+    )
+    (tmp_path / "external_model.yaml").write_text(
+        dedent(f"""
+        defaults:
+          - /datasets/ml1m/dataset
+          - /execution
+          - /optuna: tpe
+          - _self_
+        model:
+          name: trainable_popularity
+          _target_: {target}
+          scale: 1.0
+          loss:
+            name: ce
+        tuning:
+          space:
+            model:
+              scale:
+                type: categorical
+                choices: [0.5]
+    """)
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, (str(tmp_path), os.getenv("PYTHONPATH")))),
+    }
+    run = tmp_path / "run"
+    arguments = (
+        "--config-dir",
+        str(tmp_path),
+        "-cn",
+        "external_model",
+        "runtime=cpu_smoke",
+        f"dataset.path={dataset.path}",
+        "training.epochs=1",
+        "training.max_batches=1",
+    )
+    _cli("train", *arguments, f"output.dir={run}", env=env)
+    assert OmegaConf.load(run / "config.yaml").model._target_ == target
+
+    checkpoint = run / "last.pt"
+    _cli("resume", f"checkpoint={checkpoint}", "training.epochs=2", env=env)
+    epochs = [
+        json.loads(row)["epoch"] for row in (run / "validation.jsonl").read_text().splitlines()
+    ]
+    assert epochs == [1, 2]
+
+    result_path = tmp_path / "result.json"
+    _cli("evaluate", f"checkpoint={checkpoint}", f"output.path={result_path}", env=env)
+    result = json.loads(result_path.read_text())
+    assert result["checkpoint_epoch"] == 2
+    assert result["config"]["model"]["_target_"] == target
+    assert result["support"]["n_queries"] > 0
+
+    studies = tmp_path / "studies"
+    _cli(
+        "tune",
+        *arguments,
+        f"output.dir={studies}",
+        "tuning.study_name=external",
+        "tuning.trials=1",
+        "tuning.parallel_mode=false",
+        "tuning.storage=null",
+        "tuning.enqueue_default=false",
+        env=env,
+    )
+    study = studies / "tuning" / "external"
+    summary = json.loads((study / "study.json").read_text())
+    assert summary["best_params"] == {"model.scale": 0.5}
+    best = OmegaConf.load(study / "best.yaml")
+    assert best.model._target_ == target
+    assert best.model.scale == 0.5
 
 
 @pytest.mark.parametrize(
@@ -408,6 +514,7 @@ def test_tuning_sigterm_finalizes_active_trial(prepared, tmp_path):
         "model.dropuot",
         "model.loss[name]",
         "model.loss.bucket_size_x",
+        "model._target_",
         "training.validate",
         "max_seq_length",
     ],

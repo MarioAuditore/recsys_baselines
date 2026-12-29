@@ -1,13 +1,15 @@
 """LightGCN propagation and UltraGCN constraints over the common training history."""
 
+from functools import partial
+
 import numpy as np
 import torch
 from scipy import sparse
 from torch import nn
-from torch.nn import functional as F
 
 from src.data.batches import graph_batches
-from src.losses.bpr import bpr_loss
+from src.losses.bpr import regularized_bpr_loss
+from src.losses.ultragcn import ultragcn_loss
 from src.models.neighbors import item_neighbors
 
 
@@ -65,8 +67,10 @@ class GraphModel(nn.Module):
 class LightGCN(GraphModel):
     def __init__(self, history, config):
         super().__init__(history, config)
-        if config["loss"]["name"] != "bpr":
+        loss_config = config["loss"]
+        if loss_config["name"] != "bpr":
             raise ValueError("LightGCN supports bpr")
+        self.objective = partial(regularized_bpr_loss, config=loss_config)
         matrix = history.matrix
         adjacency = sparse.bmat([[None, matrix], [matrix.T, None]], format="csr")
         degree = np.asarray(adjacency.sum(1)).ravel()
@@ -87,21 +91,24 @@ class LightGCN(GraphModel):
 
     def loss(self, users, positive, negative):
         user_emb, item_emb = self.representations()
-        u, p, n = user_emb[users], item_emb[positive], item_emb[negative]
-        ranking = bpr_loss((u * p).sum(-1), (u[:, None, :] * n).sum(-1))
-        regularizer = (
-            self.users(users).square().sum()
-            + self.items(positive).square().sum()
-            + self.items(negative).square().sum() / negative.shape[1]
-        ) / (2 * len(users))
-        return ranking + self.config["loss"]["regularization"] * regularizer
+        return self.objective(
+            user_emb,
+            item_emb,
+            users,
+            positive,
+            negative,
+            raw_user_weights=self.users.weight,
+            raw_item_weights=self.items.weight,
+        )
 
 
 class UltraGCN(GraphModel):
     def __init__(self, history, config):
         super().__init__(history, config)
-        if config["loss"]["name"] != "ultragcn":
+        loss_config = config["loss"]
+        if loss_config["name"] != "ultragcn":
             raise ValueError("UltraGCN requires its constraint objective")
+        self.objective = partial(ultragcn_loss, config=loss_config)
         matrix = history.matrix
         ud, id_ = np.asarray(matrix.sum(1)).ravel(), np.asarray(matrix.sum(0)).ravel()
         beta_u = np.zeros_like(ud)
@@ -119,20 +126,14 @@ class UltraGCN(GraphModel):
         self.register_buffer("neighbor_weights", torch.from_numpy(weights), persistent=False)
 
     def loss(self, users, positive, negative):
-        c = self.config["loss"]
-        u, p, n = self.users(users), self.items(positive), self.items(negative)
-        pos_score = (u * p).sum(-1)
-        neg_score = (u[:, None, :] * n).sum(-1)
-        pos_weight = c["w1"] + c["w2"] * self.beta_u[users] * self.beta_i[positive]
-        neg_weight = c["w3"] + c["w4"] * self.beta_u[users, None] * self.beta_i[negative]
-        ui = (
-            pos_weight * F.softplus(-pos_score)
-            + c["negative_weight"] * (neg_weight * F.softplus(neg_score)).mean(-1)
-        ).sum()
-        neighbors = self.items(self.neighbors[positive])
-        ii = (
-            self.neighbor_weights[positive] * F.softplus(-(u[:, None, :] * neighbors).sum(-1))
-        ).sum()
-        regularizer = (self.users.weight.square().sum() + self.items.weight.square().sum()) / 2
-        # Reference objective uses SUM over positive pairs and mean over negatives.
-        return ui + c["item_weight"] * ii + c["regularization"] * regularizer
+        return self.objective(
+            self.users.weight,
+            self.items.weight,
+            users,
+            positive,
+            negative,
+            beta_u=self.beta_u,
+            beta_i=self.beta_i,
+            neighbors=self.neighbors,
+            neighbor_weights=self.neighbor_weights,
+        )

@@ -12,7 +12,7 @@ from src.artifacts import fingerprint, write_json
 from src.data import PreparedDataset
 from src.errors import InvalidHyperparameters
 from src.evaluation import evaluate_model
-from src.models import build_model
+from src.models import build_model, resolve_model_class
 from src.models.baselines import Baseline
 from src.models.sasrec import SASREC_WINDOW_VERSION, SASRec
 from src.training.checkpoints import (
@@ -67,7 +67,7 @@ def training_signature(config):
         }
         | (
             {"sasrec_window_version": SASREC_WINDOW_VERSION}
-            if config["model"]["name"] == "sasrec"
+            if issubclass(resolve_model_class(config["model"]), SASRec)
             else {}
         )
     )

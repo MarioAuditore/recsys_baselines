@@ -246,6 +246,41 @@ The [general config](configs/general.yaml) sets a **1,000-epoch budget** and **1
 
 The default run name includes model, dataset, and seed. Use a distinct `run_name` or `output.dir` to start a new run with changed settings. Set `output.overwrite=true` only when you intend to replace existing checkpoints. Load checkpoints from sources you trust.
 
+### Use a model from another Python module
+
+Put your model class in an importable module and set `model._target_` to its dotted class path. Install the module in the environment used for training, evaluation, and tuning. The class path is saved as a string in checkpoints and Optuna exports. Use the same version of your module when restoring a checkpoint.
+
+Save the following preset as `experiments/experimental.yaml`.
+
+```yaml
+defaults:
+  - /datasets/ml1m/dataset
+  - /execution
+  - /optuna: tpe
+  - _self_
+model:
+  name: experimental
+  _target_: research_models.ExperimentalModel
+  embedding_dim: 64
+  loss:
+    name: ce
+tuning:
+  space:
+    model:
+      embedding_dim:
+        type: categorical
+        choices: [32, 64, 128]
+```
+
+```bash
+python -m src.train --config-dir "$PWD/experiments" -cn experimental runtime=cpu_smoke
+python -m src.tune --config-dir "$PWD/experiments" -cn experimental runtime=cpu_smoke tuning.trials=3
+```
+
+A trainable model extends `torch.nn.Module` and accepts `(history, config)`. Its `training_batches(history, batch_size, target_start=None, *, target_mask=None)` yields arguments for `loss(*batch)`, which returns a scalar tensor. For evaluation, implement `prepare_scoring(history)`, `encode(users, history)`, and `score(encoded, items)`. The last method returns finite scores shaped `[users, items]`. Set `model.loss.name` to identify your objective in the results.
+
+Use the regular `evaluate` and `resume` commands with the saved checkpoint. For an analytic model, subclass `Baseline`, accept `(history, config, seed)`, and set `model.loss: null`.
+
 ## Evaluate and report
 
 ### Score validation and test
