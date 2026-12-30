@@ -6,11 +6,12 @@ from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from math import isclose
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from time import monotonic
 
 import optuna
 from omegaconf import OmegaConf
+from optuna.artifacts import FileSystemArtifactStore, upload_artifact
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend
 from optuna.trial import TrialState
@@ -38,7 +39,18 @@ def _study_lock(output, parallel):
 
 
 def _write_trial_index(path, trials, records, parameters):
-    columns = ["number", "state", "value", "failure", "config_path", *sorted(parameters)]
+    metric_names = sorted({name for row in records for name in row.get("validation_metrics", {})})
+    columns = [
+        "number",
+        "state",
+        "value",
+        "best_epoch",
+        "failure",
+        "config_path",
+        "validation_artifact_id",
+        *sorted(parameters),
+        *(f"val_{name}" for name in metric_names),
+    ]
     parent = path.parent.resolve()
     with (
         atomic_path(path, overwrite=True) as temporary,
@@ -57,7 +69,10 @@ def _write_trial_index(path, trials, records, parameters):
                         if artifact.is_relative_to(parent)
                         else artifact
                     )
-            writer.writerow({**record, **record["params"], "config_path": config_path})
+            metrics = {
+                f"val_{name}": val for name, val in record.get("validation_metrics", {}).items()
+            }
+            writer.writerow({**record, **record["params"], **metrics, "config_path": config_path})
 
 
 def _search_specs(space, prefix=""):
@@ -136,16 +151,25 @@ def _run_trials(study, objective, output, parallel, limit, timeout, catch):
 
 def _export_study(study, output, config, identity, search, parallel):
     trials = study.get_trials(deepcopy=False)
-    records = [
-        {
+    records = []
+    for trial in trials:
+        attrs = trial.user_attrs
+        record = {
             "number": trial.number,
             "state": trial.state.name,
             "value": trial.value,
             "params": trial.params,
-            "failure": trial.user_attrs.get("failure"),
+            "failure": attrs.get("failure"),
         }
-        for trial in trials
-    ]
+        if trial.state == TrialState.COMPLETE and "validation_artifact_id" in attrs:
+            record["best_epoch"] = attrs["best_epoch"]
+            record["validation_artifact_id"] = attrs["validation_artifact_id"]
+            record["validation_metrics"] = {
+                name.removeprefix("val_"): value
+                for name, value in attrs.items()
+                if name.startswith("val_")
+            }
+        records.append(record)
     _write_trial_index(output / "trials.csv", trials, records, search)
 
     completed = [trial for trial in trials if trial.state == optuna.trial.TrialState.COMPLETE]
@@ -320,6 +344,11 @@ def tune(config, *, output_dir=None):
     else:
         output.mkdir(parents=True, exist_ok=True)
 
+    artifact_dir = output / "artifacts"
+    if isinstance(storage, str) and storage.startswith("sqlite:///"):
+        artifact_dir = Path(storage.removeprefix("sqlite:///")).parent / "artifacts"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    artifact_store = FileSystemArtifactStore(artifact_dir)
     trial_errors = (InvalidHyperparameters, RuntimeError, FloatingPointError)
 
     def objective(trial):
@@ -348,10 +377,25 @@ def tune(config, *, output_dir=None):
                 trial_config,
                 epoch_callback=lambda epoch, metric: trial.report(metric, step=epoch),
                 prepared_data=(dataset, history),
+                save_checkpoints=False,
+                full_validation_at_end=True,
             )
         except trial_errors as error:
             trial.set_user_attr("failure", str(error))
             raise
+        validation = summary["validation"]
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / f"trial_{trial.number}_validation.json"
+            write_json(path, {"best_epoch": summary["best_epoch"], **validation})
+            artifact_id = upload_artifact(
+                artifact_store=artifact_store, file_path=str(path), study_or_trial=trial
+            )
+        trial.set_user_attr("best_epoch", summary["best_epoch"])
+        for name, value in validation["metrics"].items():
+            trial.set_user_attr(f"val_{name}", value)
+        for name, group in validation["buckets"]["groups"].items():
+            trial.set_user_attr(f"validation_bucket_{name}", group["metrics"])
+        trial.set_user_attr("validation_artifact_id", artifact_id)
         return summary["best_value"]
 
     _run_trials(study, objective, output, parallel, trial_limit, options["timeout"], trial_errors)

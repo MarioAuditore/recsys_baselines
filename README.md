@@ -338,7 +338,9 @@ Start a new training run or Optuna study to use the extra target event with SASR
 
 ### Start a TPE search
 
-Use `-cn <dataset>.tuning.<model>` to search the model's full configured space. Each trial runs the standard training loop and returns its best validation score. The loop stops at `training.epochs` or after `training.patience` consecutive epochs without validation improvement. Optuna records the validation score at each epoch for the dashboard. Evaluate the selected configuration on test after tuning.
+Use `-cn <dataset>.tuning.<model>` to search the model's full configured space. Each epoch computes only `evaluation.selection_metric` (default `ndcg@10`) using exact rankings at its cutoff. The dashboard and the compact `validation.jsonl` log record that score. Training stops at `training.epochs` or after `training.patience` consecutive epochs without improvement.
+
+At the end of each trial, the runner evaluates the best epoch once on the validation split at all configured cutoffs. For neural models, it keeps the best weights in CPU memory until this pass. The best selection score still drives Optuna. The study saves one downloadable JSON artifact per completed trial with the full validation metrics and popularity breakdowns. `trials.csv` and `study.json` include the best epoch, overall metrics, and artifact ID. For the final test report, train the winning config and run `src.evaluate` on its checkpoint.
 
 Tuning presets are available for `sasrec`, `lightgcn`, `ultragcn`, `itemknn`, and `puresvd`.
 
@@ -391,27 +393,31 @@ CUDA_VISIBLE_DEVICES=1 python -m src.tune -cn ml1m.tuning.sasrec runtime=cuda \
 
 These two commands share a budget of **10 trials total**, with one trial at a time per worker. The starting preset is queued once per study. The `seed` in the run name controls training randomness, including initialization and batch order. Parallel TPE workers use independent sampler randomness and account for trials that are still running. [Optuna parallel optimization](https://optuna.readthedocs.io/en/v4.9.0/tutorial/10_key_features/004_distributed.html#multi-process-optimization)
 
-Journal-backed studies keep `study.journal`, `trial_<number>/` checkpoints, and the `best.yaml`, `study.json`, and `trials.csv` exports together under `optuna_outputs/<study_name>/`. Workers refresh the exports as they finish. Pass `output.dir` to choose another parent folder for the study. Use a distinct study name for each experiment in that folder, or omit `tuning.study_name` to let the project generate a name.
+Journal-backed studies keep `study.journal`, the `best.yaml`, `study.json`, and `trials.csv` exports, and each trial's config and validation log together under `optuna_outputs/<study_name>/`. The study's `artifacts/` folder holds the validation JSON files. Optuna stores each file under its artifact ID and shows its original name in the Dashboard. Trial training skips model and optimizer checkpoints. Workers refresh the exports as they finish. Pass `output.dir` to choose another parent folder for the study. Use a distinct study name for each experiment in that folder, or omit `tuning.study_name` to let the project generate a name.
 
 ### Watch live trials in Optuna Dashboard
 
-Install Optuna Dashboard in your environment, then open the journal from the study directory. For an HPC run, you can also point the dashboard at a local copy of the journal and refresh that copy while the workers run.
+Install Optuna Dashboard in your environment, then open the journal from the study directory. For an HPC run, you can also point the Dashboard at local copies of the journal and `artifacts/` folder and refresh them while the workers run.
 
 ```bash
 python -m pip install optuna-dashboard
 cd optuna_outputs/ml1m_sasrec_parallel
-optuna-dashboard ./study.journal --host 127.0.0.1 --port 8080
+optuna-dashboard ./study.journal --artifact-dir ./artifacts --host 127.0.0.1 --port 8080
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). [Optuna Dashboard installation and journal support](https://optuna-dashboard.readthedocs.io/en/stable/getting-started.html#command-line-interface)
+
+In the study's Trial List, select a completed trial. **User Attributes** shows `best_epoch`, scores such as `val_ndcg@10`, and the `validation_bucket_*` breakdowns. **Artifacts** offers the full `trial_<number>_validation.json` for download. These fields and artifacts are available for trials run with this version. [Optuna Dashboard artifact setup](https://optuna-dashboard.readthedocs.io/en/latest/configuration.html#artifact-storage)
 
 ### Resume a study and use the winner
 
 Repeat the worker command with the same study name, output directory, experiment settings, and trial limit. The limit is stored in the study and workers can claim the remaining slots. A study created before the shared limit was introduced adopts the limit from the first resumed run and counts its existing attempts. If the study has already reached or exceeded the limit, the command refreshes the exports with the existing trials. For a journal in the previous layout, set `output.dir` to the parent of the study folder, for example `output.dir=optuna_outputs/<run_name>/tuning/parallel`.
 
+You can remove old `best.pt` and `last.pt` files from the study's trial directories once the old workers have stopped. Keep the study journal or SQLite database so Optuna can resume and recover the winning config.
+
 A worker that receives `SIGTERM` during a trial records that trial as failed before exiting. Restart the worker to continue from the same journal.
 
-For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. The current serial default is `sqlite:///optuna_outputs/optuna.db`. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
+For an existing SQLite study, pass `tuning.parallel_mode=false` and use the original `tuning.storage` path. The current serial default is `sqlite:///optuna_outputs/optuna.db`, with artifacts in `optuna_outputs/artifacts/` beside the database. To start an in-memory study, pass `tuning.parallel_mode=false tuning.storage=null`.
 
 Serial studies store trial artifacts under `optuna_outputs/<run_name>/tuning/<study_name>/` by default. You can copy the winning `model` and `training` values into your fixed preset. The example below loads `best.yaml` from the default journal-based search.
 

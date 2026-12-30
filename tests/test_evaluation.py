@@ -2,12 +2,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
-from src.evaluation import build_queries, compute_metrics, exact_topk, popularity_buckets
+from src.evaluation import (
+    build_queries,
+    compute_metrics,
+    evaluate_model,
+    evaluate_selection_metric,
+    exact_topk,
+    popularity_buckets,
+)
 from src.evaluation.ranking import _rank_tensor_topk, _select_tensor_topk
 from src.models import build_model
+from src.models.baselines import MostPopular
 from src.training import evaluate_checkpoint, run_training
 
 
@@ -35,6 +44,41 @@ def test_empty_queries_and_buckets():
     assert all(value is None for value in overall.values())
     assert buckets["groups"]["mid"]["item_count"] == 0
     assert buckets["groups"]["mid"]["metrics"]["coverage@1"] is None
+
+
+@pytest.mark.parametrize("protocol", ["next_item", "next_new_item"])
+def test_selection_metrics_equal_full_evaluation_at_smaller_cutoff(protocol, monkeypatch):
+    history = SimpleNamespace(
+        users=np.arange(3),
+        items=np.arange(5),
+        n_items=5,
+        popularity=np.array([5, 5, 5, 1, 1]),
+        seen={0: {0}, 1: {1}, 2: {0, 1, 2, 3}},
+        fingerprint="fit",
+    )
+    events = pd.DataFrame({"user_id": [0, 0, 1, 2], "item_id": [0, 2, 0, 4]})
+    dataset = SimpleNamespace(split=lambda _: events, metadata={"splits": {"val": {}}})
+    config = {
+        "protocol": protocol,
+        "ks": [2, 5],
+        "buckets": 3,
+        "user_batch_size": 2,
+        "item_block_size": 2,
+    }
+    model = MostPopular(history, {"loss": None})
+    model.fit(history)
+    full = evaluate_model(model, dataset, history, "val", config)
+    assert 0 < full["metrics"]["ndcg@2"] < 1
+
+    def rank_to_selection_cutoff(model, history, users, k, *args):
+        assert k == 2
+        return exact_topk(model, history, users, k, *args)
+
+    monkeypatch.setattr("src.evaluation.core.exact_topk", rank_to_selection_cutoff)
+    for metric in ("recall@2", "ndcg@2", "coverage@2", "arp@2"):
+        config["selection_metric"] = metric
+        selected = evaluate_selection_metric(model, dataset, history, "val", config)
+        assert selected == full["metrics"][metric]
 
 
 @pytest.mark.parametrize("model", ["random", "mostpopular", "itemknn", "puresvd"])

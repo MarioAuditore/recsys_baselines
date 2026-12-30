@@ -435,7 +435,17 @@ def test_parallel_tpe_cli_respects_study_budget(prepared, tmp_path, monkeypatch)
     assert all(
         OmegaConf.load(output / row["config_path"]).training.batch_size == 512 for row in rows
     )
-    assert (output / "trial_0/best.pt").is_file()
+    assert not list(output.glob("trial_*/*.pt"))
+    trial_summary = json.loads((output / "trial_0/summary.json").read_text())
+    assert trial_summary["best_checkpoint"] is None
+    assert trial_summary["last_checkpoint"] is None
+    artifact_id = summary["trials"][0]["validation_artifact_id"]
+    validation = json.loads((output / "artifacts" / artifact_id).read_text())
+    assert validation["eval_split"] == "val"
+    assert validation["best_epoch"] == trial_summary["best_epoch"]
+    assert validation["metrics"][best.evaluation.selection_metric] == trial_summary["best_value"]
+    assert summary["trials"][0]["validation_metrics"] == validation["metrics"]
+    assert len(list((output / "artifacts").iterdir())) == len(rows)
 
     _cli("tune", *arguments)
     resumed = json.loads((output / "study.json").read_text())
@@ -619,6 +629,16 @@ def test_dotted_tuning_cli_exports_a_trainable_config(prepared, tmp_path, monkey
     assert (run / "best.pt").is_file()
     config = OmegaConf.load(run / "config.yaml")
     assert config.seed == 43 and config.model == best.model
+    result_path = tmp_path / "retuned_test.json"
+    _cli("evaluate", f"checkpoint={run / 'best.pt'}", f"output.path={result_path}")
+    result = json.loads(result_path.read_text())
+    assert result["eval_split"] == "test"
+    assert result["metrics"].keys() == {
+        f"{metric}@{k}"
+        for metric in ("recall", "ndcg", "coverage", "arp")
+        for k in best.evaluation.ks
+    }
+    assert result["buckets"]["groups"]
 
 
 def test_grid_search_visits_configured_values(make_config, tmp_path):

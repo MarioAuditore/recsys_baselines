@@ -100,7 +100,7 @@ def test_resume_restores_best_after_interrupted_publication(make_config, monkeyp
     objectives = iter([0.8, 0.4])
     serialized = []
 
-    def validate(model, dataset, history, evaluation):
+    def validate(model, dataset, history, evaluation, *, selection_only):
         objective = next(objectives)
         return {"metrics": {evaluation["selection_metric"]: objective}}, objective
 

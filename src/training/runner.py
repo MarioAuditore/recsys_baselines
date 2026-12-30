@@ -6,12 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 
 from omegaconf import OmegaConf
+from torch import Tensor
 from tqdm import tqdm
 
 from src.artifacts import fingerprint, write_json
 from src.data import PreparedDataset
 from src.errors import InvalidHyperparameters
-from src.evaluation import evaluate_model
+from src.evaluation import evaluate_model, evaluate_selection_metric
 from src.models import build_model, resolve_model_class
 from src.models.baselines import Baseline
 from src.models.sasrec import SASREC_WINDOW_VERSION, SASRec
@@ -98,9 +99,14 @@ def _discard_uncommitted_epochs(path, committed_epoch):
             end = stream.tell()
 
 
-def _validate_epoch(model, dataset, history, evaluation):
-    result = evaluate_model(model, dataset, history, "val", evaluation)
-    objective = result["metrics"].get(evaluation["selection_metric"])
+def _validate_epoch(model, dataset, history, evaluation, *, selection_only):
+    metric = evaluation["selection_metric"]
+    if selection_only:
+        objective = evaluate_selection_metric(model, dataset, history, "val", evaluation)
+        result = {"metrics": {metric: objective}}
+    else:
+        result = evaluate_model(model, dataset, history, "val", evaluation)
+        objective = result["metrics"].get(metric)
     if objective is None:
         raise ValueError(
             "Validation objective is undefined; inspect split support and selection_metric"
@@ -108,13 +114,36 @@ def _validate_epoch(model, dataset, history, evaluation):
     return result, objective
 
 
-def run_training(config, mode="train", epoch_callback=None, *, prepared_data=None):
+def _copy_model_state_to_cpu(model):
+    state = model.state_dict()
+    for name, value in state.items():
+        state[name] = (
+            value.detach().to("cpu", copy=True) if isinstance(value, Tensor) else deepcopy(value)
+        )
+    return state
+
+
+def run_training(
+    config,
+    mode="train",
+    epoch_callback=None,
+    *,
+    prepared_data=None,
+    save_checkpoints=True,
+    full_validation_at_end=False,
+):
     """Run one fit, optionally reusing a prepared dataset and its matching history.
 
     If given, `epoch_callback` receives each validation objective.
+    With `full_validation_at_end`, compute only the selection metric each epoch and
+    evaluate the best epoch in full after training. Without checkpoints, retain
+    the best model state in CPU memory.
     """
     config = deepcopy(config)
     validate = _validate_config(config, mode)
+    validate_best = validate and full_validation_at_end
+    if mode == "resume" and not save_checkpoints:
+        raise ValueError("Resuming a training run requires checkpoint saving")
     options = config["training"]
     evaluation = config["evaluation"]
     seed_everything(config["seed"])
@@ -217,6 +246,11 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
     if isinstance(model, SASRec):
         checkpoint_metadata["sasrec_window_version"] = SASREC_WINDOW_VERSION
         checkpoint_metadata["context_length"] = model.context_length
+    progress_metric = evaluation["selection_metric"] if validate else None
+    if validate and not validate_best:
+        cutoff = progress_metric.rsplit("@", 1)[-1]
+        progress_metric = f"ndcg@{cutoff}"
+    best_model_state = None
     started = time.perf_counter()
     with tqdm(
         total=epochs,
@@ -240,10 +274,14 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
 
             validation = objective = None
             if validate:
-                validation, objective = _validate_epoch(model, dataset, history, evaluation)
+                validation, objective = _validate_epoch(
+                    model, dataset, history, evaluation, selection_only=validate_best
+                )
             improved = not validate or best_value is None or objective > best_value
             if improved:
                 best_value, best_epoch, bad_epochs = objective, epoch, 0
+                if validate_best and not save_checkpoints and not analytic:
+                    best_model_state = _copy_model_state_to_cpu(model)
             else:
                 bad_epochs += 1
             log = {
@@ -255,29 +293,28 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
             }
             with history_path.open("a") as stream:
                 stream.write(json.dumps(log, allow_nan=False) + "\n")
-            payload = {
-                **checkpoint_metadata,
-                "model_state": model.state_dict(),
-                "epoch": epoch,
-                "best_value": best_value,
-                "best_epoch": best_epoch,
-                "bad_epochs": bad_epochs,
-                "global_step": global_step,
-                "optimizer": optimizer.state_dict() if optimizer else None,
-                "scheduler": scheduler.state_dict() if scheduler else None,
-                "scaler": scaler.state_dict() if scaler else None,
-                "rng": rng_state(),
-            }
-            save_checkpoint(last_path, payload)
-            if improved:
-                publish_checkpoint(best_path, last_path)
+            if save_checkpoints:
+                payload = {
+                    **checkpoint_metadata,
+                    "model_state": model.state_dict(),
+                    "epoch": epoch,
+                    "best_value": best_value,
+                    "best_epoch": best_epoch,
+                    "bad_epochs": bad_epochs,
+                    "global_step": global_step,
+                    "optimizer": optimizer.state_dict() if optimizer else None,
+                    "scheduler": scheduler.state_dict() if scheduler else None,
+                    "scaler": scaler.state_dict() if scaler else None,
+                    "rng": rng_state(),
+                }
+                save_checkpoint(last_path, payload)
+                if improved:
+                    publish_checkpoint(best_path, last_path)
             metrics = {"loss": f"{loss:.5f}"} if loss is not None else {}
             if validation is not None:
-                cutoff = evaluation["selection_metric"].rsplit("@", 1)[-1]
-                ndcg_metric = f"ndcg@{cutoff}"
-                ndcg = validation["metrics"].get(ndcg_metric)
-                if ndcg is not None:
-                    metrics[f"val_{ndcg_metric}"] = f"{ndcg:.5f}"
+                score = validation["metrics"].get(progress_metric)
+                if score is not None:
+                    metrics[f"val_{progress_metric}"] = f"{score:.5f}"
             progress.set_postfix(metrics, refresh=False)
             progress.update()
             if epoch_callback is not None and validate:
@@ -287,12 +324,21 @@ def run_training(config, mode="train", epoch_callback=None, *, prepared_data=Non
                 break
 
     summary = {
-        "best_checkpoint": str(best_path.resolve()),
-        "last_checkpoint": str(last_path.resolve()),
+        "best_checkpoint": str(best_path.resolve()) if save_checkpoints else None,
+        "last_checkpoint": str(last_path.resolve()) if save_checkpoints else None,
         "best_value": best_value,
         "best_epoch": best_epoch,
         "seed": config["seed"],
-        "seconds": time.perf_counter() - started,
     }
+    validation = None
+    if validate_best:
+        if not analytic:
+            if save_checkpoints:
+                best_model_state = load_checkpoint(best_path)["model_state"]
+            model.load_state_dict(best_model_state)
+        validation = evaluate_model(model, dataset, history, "val", evaluation)
+    summary["seconds"] = time.perf_counter() - started
     write_json(output / "summary.json", summary, overwrite=True)
+    if validation is not None:
+        summary["validation"] = validation
     return summary

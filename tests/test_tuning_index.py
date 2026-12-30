@@ -4,8 +4,11 @@ from pathlib import Path
 
 import optuna
 import pytest
+import torch
+from optuna.artifacts import get_all_artifact_meta
 
 from src.data import PreparedDataset
+from src.evaluation import evaluate_model
 from src.tuning import tune
 
 
@@ -62,8 +65,8 @@ def test_repeated_in_memory_study_preserves_previous_run(make_config):
     assert repeated.parent == original.parent
     assert repeated != original
     assert (original / "trials.csv").read_bytes() == saved_index
-    assert (original / "trial_0/best.pt").is_file()
-    assert (repeated / "trial_0/best.pt").is_file()
+    assert (original / "trial_0/config.yaml").is_file()
+    assert (repeated / "trial_0/config.yaml").is_file()
 
 
 def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch):
@@ -76,7 +79,7 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
         space={"model.neighbors": {"type": "categorical", "choices": [1]}},
     )
 
-    def fail_training(config, epoch_callback=None, *, prepared_data=None):
+    def fail_training(*args, **kwargs):
         raise RuntimeError("test failure before writing artifacts")
 
     monkeypatch.setattr("src.tuning.run_training", fail_training)
@@ -92,8 +95,10 @@ def test_trial_index_records_failures_without_artifacts(make_config, monkeypatch
                 "number": "0",
                 "state": "FAIL",
                 "value": "",
+                "best_epoch": "",
                 "failure": "test failure before writing artifacts",
                 "config_path": "",
+                "validation_artifact_id": "",
                 "model.neighbors": "1",
             }
         ]
@@ -129,6 +134,7 @@ def test_grid_keeps_valid_trials_and_builds_history_once(make_config, monkeypatc
 def test_tuning_uses_training_patience_and_reports_validation(make_config, monkeypatch, tmp_path):
     config = make_config()
     config["training"].update(epochs=5, patience=1)
+    config["evaluation"]["selection_metric"] = "recall@1"
     config["tuning"].update(
         trials=1,
         parallel_mode=False,
@@ -137,20 +143,57 @@ def test_tuning_uses_training_patience_and_reports_validation(make_config, monke
         space={"model.embedding_dim": {"type": "categorical", "choices": [8]}},
     )
 
-    def constant_validation(model, dataset, history, evaluation):
-        return {"metrics": {evaluation["selection_metric"]: 0.5}}, 0.5
+    states = []
+    full_evaluations = []
+
+    def constant_validation(model, dataset, history, split, evaluation):
+        states.append(next(model.parameters()).detach().clone())
+        return 0.5
+
+    def evaluate_best(model, dataset, history, split, evaluation):
+        assert len(states) == 2
+        assert not torch.equal(states[0], states[1])
+        torch.testing.assert_close(next(model.parameters()), states[0], rtol=0, atol=0)
+        full_evaluations.append(split)
+        return evaluate_model(model, dataset, history, split, evaluation)
 
     def unexpected_prune(trial):
         pytest.fail("Only the training loop should decide when training stops")
 
-    monkeypatch.setattr("src.training.runner._validate_epoch", constant_validation)
+    monkeypatch.setattr("src.training.runner.evaluate_selection_metric", constant_validation)
+    monkeypatch.setattr("src.training.runner.evaluate_model", evaluate_best)
     monkeypatch.setattr(optuna.trial.Trial, "should_prune", unexpected_prune)
 
     result = tune(config)
-    study = optuna.load_study(study_name=result["study"], storage=config["tuning"]["storage"])
-    assert study.trials[0].state == optuna.trial.TrialState.COMPLETE
-    assert study.trials[0].intermediate_values == {1: 0.5, 2: 0.5}
+    storage = optuna.storages.RDBStorage(config["tuning"]["storage"])
+    study = optuna.load_study(study_name=result["study"], storage=storage)
+    [trial] = study.trials
+    assert trial.state == optuna.trial.TrialState.COMPLETE
+    assert trial.intermediate_values == {1: 0.5, 2: 0.5}
     assert result["best_value"] == 0.5
+    assert full_evaluations == ["val"]
+    output = Path(result["best_config"]).with_name("trial_0")
+    rows = [json.loads(row) for row in (output / "validation.jsonl").read_text().splitlines()]
+    assert [row["epoch"] for row in rows] == [1, 2]
+    assert all(row["validation"] == {"metrics": {"recall@1": 0.5}} for row in rows)
+    [artifact] = get_all_artifact_meta(trial, storage=storage)
+    assert artifact.filename == "trial_0_validation.json"
+    assert artifact.artifact_id == trial.user_attrs["validation_artifact_id"]
+    saved = json.loads((tmp_path / "artifacts" / artifact.artifact_id).read_text())
+    metrics = saved["metrics"]
+    assert saved["eval_split"] == "val"
+    assert saved["best_epoch"] == trial.user_attrs["best_epoch"] == 1
+    assert result["trials"][0]["validation_metrics"] == metrics
+    assert all(trial.user_attrs[f"val_{name}"] == value for name, value in metrics.items())
+    for name, bucket in saved["buckets"]["groups"].items():
+        assert trial.user_attrs[f"validation_bucket_{name}"] == bucket["metrics"]
+    assert not list(output.glob("*.pt"))
+
+    with (output.parent / "trials.csv").open(newline="") as stream:
+        [record] = csv.DictReader(stream)
+    assert record["best_epoch"] == "1"
+    assert record["validation_artifact_id"] == artifact.artifact_id
+    assert all(float(record[f"val_{name}"]) == value for name, value in metrics.items())
 
 
 def test_missing_validation_data_aborts_before_tuning_trials(make_config):
